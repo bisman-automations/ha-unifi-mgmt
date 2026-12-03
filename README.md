@@ -29,8 +29,15 @@ you ask it to.
   UniFi “Restart UniFi device” button entity. Requires an administrator
   UniFi account (the same requirement the core integration already has
   for those buttons).
-* **Search & sort** — filter by name, model or IP; sort by status, name
-  or model.
+* **Ordered Restart all** — restarts every restartable device in a safe
+  order: **gateway → switches → access points**, with short pauses
+  between devices and between tiers so the network can recover.
+* **Scheduled restart** — optionally run that ordered restart weekly,
+  monthly, or yearly at a local time you choose.
+* **Role badges** — each device is classified as Gateway, Switch, Access
+  Point, or Other from its model and name.
+* **Search & sort** — filter by name, model, IP or role; sort by role,
+  status, name or model.
 
 ## Requirements
 

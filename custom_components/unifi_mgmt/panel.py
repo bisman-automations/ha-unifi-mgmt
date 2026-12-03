@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -15,14 +16,22 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import (
+    DELAY_BETWEEN_DEVICES,
+    DELAY_BETWEEN_ROLES,
     DOMAIN,
     PANEL_COMPONENT,
     PANEL_URL_PATH,
+    RESTART_ORDER,
     STATIC_URL,
     UNIFI_DOMAIN,
     WS_GET_DEVICES,
+    WS_GET_SCHEDULE,
+    WS_RESTART_ALL,
     WS_RESTART_DEVICE,
+    WS_SET_SCHEDULE,
 )
+from .roles import classify_device, role_label
+from .schedule import async_get_schedule_manager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +53,9 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
         return
     websocket_api.async_register_command(hass, websocket_get_devices)
     websocket_api.async_register_command(hass, websocket_restart_device)
+    websocket_api.async_register_command(hass, websocket_restart_all)
+    websocket_api.async_register_command(hass, websocket_get_schedule)
+    websocket_api.async_register_command(hass, websocket_set_schedule)
     hass.data[_API_REGISTERED] = True
 
 
@@ -57,17 +69,10 @@ def _unifi_config_entry_ids(hass: HomeAssistant) -> set[str]:
 
 
 def _is_network_device(device: dr.DeviceEntry) -> bool:
-    """Heuristic: prefer Ubiquiti network hardware over client devices.
-
-    UniFi clients are often named after the client and have no model, or
-    carry model strings that are not UniFi hardware. Network devices
-    (gateways, switches, APs, etc.) almost always have a manufacturer of
-    Ubiquiti and a model.
-    """
+    """Heuristic: prefer Ubiquiti network hardware over client devices."""
     manufacturer = (device.manufacturer or "").lower()
     if "ubiquiti" in manufacturer or "ui.com" in manufacturer:
         return True
-    # Fallback: device has a model and is not a pure client tracker
     if device.model and device.model not in ("", "None"):
         return True
     return False
@@ -80,8 +85,6 @@ def _find_restart_button(
     for entity in er.async_entries_for_device(entity_reg, device_id):
         if entity.domain != "button" or entity.disabled:
             continue
-        # Official UniFi integration uses unique_id patterns containing "restart"
-        # or the translation key / name containing "restart".
         uid = (entity.unique_id or "").lower()
         name = (entity.original_name or entity.name or "").lower()
         if "restart" in uid or "restart" in name:
@@ -108,19 +111,14 @@ def _device_status(
             continue
         uid = (entity.unique_id or "").lower()
         name = (entity.original_name or entity.name or "").lower()
-        # Device tracker for the UniFi device itself
         if entity.domain == "device_tracker":
             status["online"] = state.state == "home"
-        # Uptime sensor
         if "uptime" in uid or "uptime" in name:
             status["uptime"] = state.state
-        # Firmware / version
         if "firmware" in uid or "version" in uid or "firmware" in name:
             status["firmware"] = state.state
-        # IP address attribute or sensor
         if "ip" in uid or "address" in name:
             status["ip"] = state.state
-        # Client count
         if "clients" in uid or "client" in name:
             try:
                 status["clients"] = int(float(state.state))
@@ -140,21 +138,19 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
     seen: set[str] = set()
 
     for device in device_reg.devices.values():
-        # Only devices that belong to a UniFi config entry
         if not device.config_entries & unifi_entry_ids:
             continue
         if device.id in seen:
             continue
-        # Skip disabled devices
         if device.disabled:
             continue
-        # Prefer network hardware
         if not _is_network_device(device):
             continue
 
         seen.add(device.id)
         restart_entity = _find_restart_button(hass, device.id, entity_reg)
         status = _device_status(hass, device.id, entity_reg)
+        role = classify_device(device)
 
         devices.append(
             {
@@ -166,6 +162,8 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "area_id": device.area_id,
                 "restart_entity_id": restart_entity,
                 "can_restart": restart_entity is not None,
+                "role": role,
+                "role_label": role_label(role),
                 "online": status["online"],
                 "uptime": status["uptime"],
                 "ip": status["ip"],
@@ -176,14 +174,97 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
             }
         )
 
-    # Sort: online first, then by name
+    # Sort: role order, then online first, then by name
+    role_rank = {r: i for i, r in enumerate(RESTART_ORDER)}
     devices.sort(
         key=lambda d: (
+            role_rank.get(d["role"], 99),
             0 if d["online"] is True else 1 if d["online"] is False else 2,
             (d["name"] or "").lower(),
         )
     )
     return devices
+
+
+async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
+    """Press a single restart button entity."""
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": entity_id},
+        blocking=True,
+    )
+
+
+async def async_ordered_restart(hass: HomeAssistant) -> dict[str, Any]:
+    """Restart all restartable UniFi devices in order: gateway → switch → AP.
+
+    Returns a summary of what was requested.
+    """
+    devices = _build_device_list(hass)
+    by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
+    for d in devices:
+        if d.get("can_restart") and d.get("restart_entity_id"):
+            by_role.setdefault(d["role"], []).append(d)
+
+    results: list[dict[str, Any]] = []
+    for idx, role in enumerate(RESTART_ORDER):
+        group = by_role.get(role) or []
+        if not group:
+            continue
+        for i, device in enumerate(group):
+            entity_id = device["restart_entity_id"]
+            try:
+                await _press_restart(hass, entity_id)
+                results.append(
+                    {
+                        "device_id": device["device_id"],
+                        "name": device["name"],
+                        "role": role,
+                        "status": "restart_requested",
+                    }
+                )
+                _LOGGER.info(
+                    "Ordered restart: %s (%s) → %s",
+                    device["name"],
+                    role,
+                    entity_id,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.exception(
+                    "Ordered restart failed for %s (%s)", device["name"], role
+                )
+                results.append(
+                    {
+                        "device_id": device["device_id"],
+                        "name": device["name"],
+                        "role": role,
+                        "status": "failed",
+                        "error": str(err),
+                    }
+                )
+            # Pause between devices in the same tier
+            if i < len(group) - 1:
+                await asyncio.sleep(DELAY_BETWEEN_DEVICES)
+        # Pause between role tiers
+        if idx < len(RESTART_ORDER) - 1 and any(
+            by_role.get(r) for r in RESTART_ORDER[idx + 1 :]
+        ):
+            await asyncio.sleep(DELAY_BETWEEN_ROLES)
+
+    # Record that an ordered run happened
+    try:
+        mgr = await async_get_schedule_manager(hass)
+        await mgr.async_mark_ran()
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Could not mark ordered restart as ran", exc_info=True)
+
+    return {
+        "status": "completed",
+        "restarted": len([r for r in results if r["status"] == "restart_requested"]),
+        "failed": len([r for r in results if r["status"] == "failed"]),
+        "results": results,
+    }
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_DEVICES})
@@ -239,12 +320,7 @@ async def websocket_restart_device(
         return
 
     try:
-        await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": restart_entity},
-            blocking=True,
-        )
+        await _press_restart(hass, restart_entity)
     except Exception as err:  # noqa: BLE001
         _LOGGER.exception("Failed to restart device %s", device_id)
         connection.send_error(msg["id"], "restart_failed", str(err))
@@ -260,6 +336,87 @@ async def websocket_restart_device(
     )
 
 
+@websocket_api.websocket_command({vol.Required("type"): WS_RESTART_ALL})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_restart_all(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Restart all UniFi network devices in order: gateway → switches → APs."""
+    # Prevent overlapping bulk restarts
+    running = hass.data.setdefault(DOMAIN, {}).get("restart_all_running")
+    if running:
+        connection.send_error(
+            msg["id"],
+            "already_running",
+            "An ordered restart is already in progress",
+        )
+        return
+
+    hass.data[DOMAIN]["restart_all_running"] = True
+    try:
+        summary = await async_ordered_restart(hass)
+        connection.send_result(msg["id"], summary)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("Ordered restart failed")
+        connection.send_error(msg["id"], "restart_all_failed", str(err))
+    finally:
+        hass.data[DOMAIN]["restart_all_running"] = False
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_SCHEDULE})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_get_schedule(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the current ordered-restart schedule."""
+    mgr = await async_get_schedule_manager(hass)
+    connection.send_result(msg["id"], {"schedule": mgr.data})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SET_SCHEDULE,
+        vol.Optional("enabled"): bool,
+        vol.Optional("frequency"): vol.In(["off", "weekly", "monthly", "yearly"]),
+        vol.Optional("weekday"): vol.All(vol.Coerce(int), vol.Range(min=0, max=6)),
+        vol.Optional("day_of_month"): vol.All(vol.Coerce(int), vol.Range(min=1, max=28)),
+        vol.Optional("month"): vol.All(vol.Coerce(int), vol.Range(min=1, max=12)),
+        vol.Optional("hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
+        vol.Optional("minute"): vol.All(vol.Coerce(int), vol.Range(min=0, max=59)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_set_schedule(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update the ordered-restart schedule."""
+    mgr = await async_get_schedule_manager(hass)
+    updates = {
+        k: msg[k]
+        for k in (
+            "enabled",
+            "frequency",
+            "weekday",
+            "day_of_month",
+            "month",
+            "hour",
+            "minute",
+        )
+        if k in msg
+    }
+    data = await mgr.async_update(updates)
+    connection.send_result(msg["id"], {"schedule": data})
+
+
 async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> None:
     """Add the sidebar entry. Admin-only."""
     if hass.data.get(_PANEL_REGISTERED) and not update:
@@ -272,11 +429,7 @@ async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> 
         version = await hass.async_add_executor_job(_version)
         hass.data[_PANEL_VERSION] = version
         await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    STATIC_URL, str(FRONTEND_DIR), cache_headers=True
-                )
-            ]
+            [StaticPathConfig(STATIC_URL, str(FRONTEND_DIR), cache_headers=True)]
         )
         hass.data[_STATIC_REGISTERED] = True
 
@@ -294,7 +447,8 @@ async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> 
         sidebar_title="UniFi Mgmt",
         sidebar_icon="mdi:lan",
         module_url=f"{STATIC_URL}/unifi-mgmt-panel.js?v={version}",
+        embed_iframe=False,
         require_admin=True,
-        config={},
     )
     hass.data[_PANEL_REGISTERED] = True
+    _LOGGER.debug("UniFi Mgmt sidebar panel registered (v%s)", version)
