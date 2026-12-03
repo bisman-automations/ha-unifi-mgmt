@@ -4,46 +4,49 @@ from __future__ import annotations
 
 DOMAIN = "unifi_mgmt"
 
-# Official UniFi Network integration domain
 UNIFI_DOMAIN = "unifi"
 
-# Panel
 PANEL_URL_PATH = "unifi-mgmt"
 STATIC_URL = "/unifi_mgmt_static"
 PANEL_COMPONENT = "unifi-mgmt-panel"
 
-# WebSocket commands
 WS_GET_DEVICES = f"{DOMAIN}/panel/devices"
 WS_RESTART_DEVICE = f"{DOMAIN}/panel/restart"
 WS_RESTART_ALL = f"{DOMAIN}/panel/restart_all"
 WS_GET_SCHEDULE = f"{DOMAIN}/panel/schedule"
 WS_SET_SCHEDULE = f"{DOMAIN}/panel/schedule/set"
+WS_GET_HISTORY = f"{DOMAIN}/panel/history"
+WS_GET_SETTINGS = f"{DOMAIN}/panel/settings"
+WS_SET_SETTINGS = f"{DOMAIN}/panel/settings/set"
 
-# Device roles (restart order)
 ROLE_GATEWAY = "gateway"
 ROLE_SWITCH = "switch"
 ROLE_AP = "ap"
 ROLE_OTHER = "other"
 
-# Ordered restart sequence
 RESTART_ORDER = (ROLE_GATEWAY, ROLE_SWITCH, ROLE_AP, ROLE_OTHER)
 
-# Delay between devices within the same role (seconds)
-DELAY_BETWEEN_DEVICES = 5
-# Delay after finishing a role tier before starting the next (seconds)
-DELAY_BETWEEN_ROLES = 30
+# Defaults (overridable via settings storage)
+DEFAULT_DELAY_BETWEEN_DEVICES = 5
+DEFAULT_DELAY_BETWEEN_ROLES = 30
 
-# Schedule storage
 STORAGE_KEY = f"{DOMAIN}.schedule"
 STORAGE_VERSION = 1
+SETTINGS_STORAGE_KEY = f"{DOMAIN}.settings"
+SETTINGS_STORAGE_VERSION = 1
+HISTORY_STORAGE_KEY = f"{DOMAIN}.history"
+HISTORY_STORAGE_VERSION = 1
+HISTORY_MAX = 20
 
-# Schedule frequencies
+# Device list cache (in-memory + short-lived store)
+DEVICE_CACHE_KEY = f"{DOMAIN}_device_cache"
+DEVICE_CACHE_MAX_AGE = 300  # seconds — still verify on every open
+
 FREQ_OFF = "off"
 FREQ_WEEKLY = "weekly"
 FREQ_MONTHLY = "monthly"
 FREQ_YEARLY = "yearly"
 
-# Services
 SERVICE_RESTART_DEVICE = "restart_device"
 SERVICE_RESTART_ALL = "restart_all"
 ATTR_DEVICE_ID = "device_id"

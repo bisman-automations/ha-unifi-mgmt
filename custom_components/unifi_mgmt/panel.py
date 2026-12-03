@@ -15,9 +15,8 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .cache import cache_age_seconds, get_cache, set_cache
 from .const import (
-    DELAY_BETWEEN_DEVICES,
-    DELAY_BETWEEN_ROLES,
     DOMAIN,
     PANEL_COMPONENT,
     PANEL_URL_PATH,
@@ -25,13 +24,18 @@ from .const import (
     STATIC_URL,
     UNIFI_DOMAIN,
     WS_GET_DEVICES,
+    WS_GET_HISTORY,
     WS_GET_SCHEDULE,
+    WS_GET_SETTINGS,
     WS_RESTART_ALL,
     WS_RESTART_DEVICE,
     WS_SET_SCHEDULE,
+    WS_SET_SETTINGS,
 )
+from .history import async_get_history_manager
 from .roles import classify_device, role_label
 from .schedule import async_get_schedule_manager
+from .settings import async_get_settings_manager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +60,9 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_restart_all)
     websocket_api.async_register_command(hass, websocket_get_schedule)
     websocket_api.async_register_command(hass, websocket_set_schedule)
+    websocket_api.async_register_command(hass, websocket_get_history)
+    websocket_api.async_register_command(hass, websocket_get_settings)
+    websocket_api.async_register_command(hass, websocket_set_settings)
     hass.data[_API_REGISTERED] = True
 
 
@@ -100,6 +107,24 @@ def _looks_like_ip(value: str) -> bool:
         return all(0 <= int(p) <= 255 for p in parts)
     except ValueError:
         return False
+
+
+
+def _device_site(device: dr.DeviceEntry, hass: HomeAssistant, entity_reg: er.EntityRegistry) -> str | None:
+    """Best-effort site name from device labels or entity attributes."""
+    # Device via labels / name hints are weak; prefer entity attributes
+    for entity in er.async_entries_for_device(entity_reg, device.id):
+        if entity.disabled:
+            continue
+        state = hass.states.get(entity.entity_id)
+        if state is None:
+            continue
+        attrs = state.attributes or {}
+        for key in ("site", "site_id", "site_name"):
+            val = attrs.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
 
 
 def _device_status(
@@ -220,6 +245,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
             except Exception:  # noqa: BLE001
                 pass
 
+        site = _device_site(device, hass, entity_reg)
         devices.append(
             {
                 "device_id": device.id,
@@ -232,6 +258,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "can_restart": restart_entity is not None,
                 "role": role,
                 "role_label": role_label(role),
+                "site": site,
                 "online": status["online"],
                 "uptime": status["uptime"],
                 "ip": ip,
@@ -274,6 +301,10 @@ async def async_ordered_restart(
 
     role_filter limits to a single role. Returns a summary.
     """
+    settings = await async_get_settings_manager(hass)
+    delay_devices = settings.delay_between_devices
+    delay_roles = settings.delay_between_roles
+
     devices = _build_device_list(hass)
     by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
     for d in devices:
@@ -332,10 +363,10 @@ async def async_ordered_restart(
                     }
                 )
             if i < len(group) - 1:
-                await asyncio.sleep(DELAY_BETWEEN_DEVICES)
+                await asyncio.sleep(delay_devices)
         remaining = any(by_role.get(r) for r in order[idx + 1 :])
         if remaining:
-            await asyncio.sleep(DELAY_BETWEEN_ROLES)
+            await asyncio.sleep(delay_roles)
 
     try:
         mgr = await async_get_schedule_manager(hass)
@@ -353,6 +384,12 @@ async def async_ordered_restart(
         "results": results,
     }
 
+    try:
+        hist = await async_get_history_manager(hass)
+        await hist.async_add(summary)
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Could not record restart history", exc_info=True)
+
     if notify:
         msg = f"Ordered restart finished: {restarted} requested"
         if failed:
@@ -369,7 +406,12 @@ async def async_ordered_restart(
     return summary
 
 
-@websocket_api.websocket_command({vol.Required("type"): WS_GET_DEVICES})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GET_DEVICES,
+        vol.Optional("force", default=False): bool,
+    }
+)
 @websocket_api.require_admin
 @websocket_api.async_response
 async def websocket_get_devices(
@@ -377,8 +419,39 @@ async def websocket_get_devices(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return the filtered list of UniFi Network devices."""
-    connection.send_result(msg["id"], {"devices": _build_device_list(hass)})
+    """Return UniFi devices; verify cache against a fresh build every time."""
+    force = bool(msg.get("force"))
+    cached = get_cache(hass)
+    try:
+        devices = _build_device_list(hass)
+    except Exception as err:  # noqa: BLE001
+        if cached and cached.get("devices") is not None:
+            connection.send_result(
+                msg["id"],
+                {
+                    "devices": cached["devices"],
+                    "cached": True,
+                    "stale": True,
+                    "cache_age": cache_age_seconds(cached),
+                    "error": str(err),
+                },
+            )
+            return
+        connection.send_error(msg["id"], "devices_failed", str(err))
+        return
+
+    record = set_cache(hass, devices)
+    connection.send_result(
+        msg["id"],
+        {
+            "devices": devices,
+            "cached": False,
+            "stale": False,
+            "cache_age": 0,
+            "fingerprint": record["fingerprint"],
+            "forced": force,
+        },
+    )
 
 
 @websocket_api.websocket_command(

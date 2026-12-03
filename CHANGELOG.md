@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.4] - 2026-12-03
+
+### Added
+
+- Role restart buttons: Gateways / Switches / Access points in the toolbar.
+- Restart history (last 20 ordered runs) on the schedule card.
+- Configurable delays between devices and between tiers.
+- Offline-only filter with offline count in the header.
+- Site name on cards when UniFi entities expose it; sort by site.
+- Device list cache: localStorage instant paint + server cache verified on every open.
+- WebSocket timeouts so the panel cannot spin forever on a hung command.
+
+### Fixed
+
+- Panel stuck on “Loading schedule…” / “Loading UniFi devices…” when a
+  websocket call failed without surfaceable error.
+
 ## [0.0.3] - 2026-12-03
 
 ### Added
@@ -42,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[0.0.4]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.4
 [0.0.3]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.3
 [0.0.2]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.2
 [0.0.1]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.1

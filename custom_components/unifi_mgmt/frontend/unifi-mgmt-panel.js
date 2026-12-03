@@ -1,7 +1,5 @@
 /**
  * UniFi Mgmt sidebar panel.
- * Lists UniFi Network devices, ordered restart (gateway → switch → AP),
- * and weekly / monthly / yearly schedule.
  */
 class UnifiMgmtPanel extends HTMLElement {
   constructor() {
@@ -9,63 +7,163 @@ class UnifiMgmtPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._devices = [];
     this._loading = true;
+    this._refreshing = false;
     this._error = null;
     this._restarting = new Set();
     this._restartAllRunning = false;
     this._filter = "";
-    this._sort = "role"; // role | status | name | model
+    this._sort = "role";
+    this._offlineOnly = false;
     this._schedule = null;
     this._scheduleSaving = false;
     this._scheduleMsg = null;
+    this._settings = null;
+    this._history = [];
+    this._cacheInfo = null;
+    this._fromCache = false;
   }
 
   set hass(hass) {
     this._hass = hass;
     if (!this._loaded) {
       this._loaded = true;
+      this._hydrateFromLocalCache();
       this._render();
-      this._loadDevices();
-      this._loadSchedule();
+      this._bootstrap();
     }
   }
 
   connectedCallback() {
     if (this._hass && this._loaded) {
-      this._loadDevices();
-      this._loadSchedule();
+      this._bootstrap();
     }
   }
 
-  async _loadDevices() {
+  _localCacheKey() {
+    return "unifi_mgmt_device_cache_v1";
+  }
+
+  _hydrateFromLocalCache() {
+    try {
+      const raw = localStorage.getItem(this._localCacheKey());
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.devices) && parsed.devices.length) {
+        this._devices = parsed.devices;
+        this._fromCache = true;
+        this._loading = false;
+        this._cacheInfo = { age: parsed.saved_at ? (Date.now() - parsed.saved_at) / 1000 : null };
+      }
+    } catch (_) {}
+  }
+
+  _persistLocalCache(devices) {
+    try {
+      localStorage.setItem(
+        this._localCacheKey(),
+        JSON.stringify({ devices, saved_at: Date.now() })
+      );
+    } catch (_) {}
+  }
+
+  async _ws(type, payload = {}, timeoutMs = 15000) {
+    if (!this._hass) throw new Error("Home Assistant not ready");
+    const promise = this._hass.connection.sendMessagePromise({ type, ...payload });
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timeout waiting for ${type}`)), timeoutMs);
+    });
+    try {
+      return await Promise.race([promise, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async _bootstrap() {
+    await Promise.all([
+      this._loadDevices(),
+      this._loadSchedule(),
+      this._loadSettings(),
+      this._loadHistory(),
+    ]);
+  }
+
+  async _loadDevices(force = false) {
     if (!this._hass) return;
-    this._loading = true;
+    if (!this._devices.length) this._loading = true;
+    else this._refreshing = true;
     this._error = null;
     this._render();
     try {
-      const result = await this._hass.connection.sendMessagePromise({
-        type: "unifi_mgmt/panel/devices",
-      });
+      const result = await this._ws("unifi_mgmt/panel/devices", { force });
       this._devices = result.devices || [];
+      this._fromCache = !!result.cached;
+      this._cacheInfo = {
+        age: result.cache_age,
+        fingerprint: result.fingerprint,
+        stale: result.stale,
+      };
+      this._persistLocalCache(this._devices);
       this._loading = false;
+      this._refreshing = false;
       this._render();
     } catch (err) {
       this._loading = false;
-      this._error = err.message || String(err);
+      this._refreshing = false;
+      if (!this._devices.length) {
+        this._error = err.message || String(err);
+      } else {
+        this._scheduleMsg = `Refresh failed: ${err.message || err}`;
+      }
       this._render();
     }
   }
 
   async _loadSchedule() {
-    if (!this._hass) return;
     try {
-      const result = await this._hass.connection.sendMessagePromise({
-        type: "unifi_mgmt/panel/schedule",
-      });
+      const result = await this._ws("unifi_mgmt/panel/schedule");
       this._schedule = result.schedule || null;
       this._render();
     } catch (err) {
-      // Schedule is optional; don't block the panel
-      console.warn("UniFi Mgmt schedule load failed", err);
+      this._schedule = this._schedule || {
+        enabled: false,
+        frequency: "off",
+        weekday: 6,
+        day_of_month: 1,
+        month: 1,
+        hour: 3,
+        minute: 0,
+        last_run: null,
+        next_run: null,
+      };
+      this._render();
+    }
+  }
+
+  async _loadSettings() {
+    try {
+      const result = await this._ws("unifi_mgmt/panel/settings");
+      this._settings = result.settings || {
+        delay_between_devices: 5,
+        delay_between_roles: 30,
+      };
+      this._render();
+    } catch (_) {
+      this._settings = this._settings || {
+        delay_between_devices: 5,
+        delay_between_roles: 30,
+      };
+    }
+  }
+
+  async _loadHistory() {
+    try {
+      const result = await this._ws("unifi_mgmt/panel/history");
+      this._history = result.history || [];
+      this._render();
+    } catch (_) {
+      this._history = this._history || [];
     }
   }
 
@@ -74,11 +172,8 @@ class UnifiMgmtPanel extends HTMLElement {
     this._restarting.add(deviceId);
     this._render();
     try {
-      await this._hass.connection.sendMessagePromise({
-        type: "unifi_mgmt/panel/restart",
-        device_id: deviceId,
-      });
-      setTimeout(() => this._loadDevices(), 1500);
+      await this._ws("unifi_mgmt/panel/restart", { device_id: deviceId });
+      setTimeout(() => this._loadDevices(true), 1500);
     } catch (err) {
       this._error = err.message || String(err);
     } finally {
@@ -87,28 +182,33 @@ class UnifiMgmtPanel extends HTMLElement {
     }
   }
 
-  async _restartAll() {
+  async _restartAll(role = null) {
     if (!this._hass || this._restartAllRunning) return;
-    const ok = window.confirm(
-      "Restart all UniFi devices in order?\n\n" +
-        "1. Gateways\n2. Switches\n3. Access points\n\n" +
-        "There is a short pause between devices and between tiers. " +
-        "Network connectivity will be interrupted briefly."
-    );
-    if (!ok) return;
-
+    const label = role
+      ? role === "ap"
+        ? "access points"
+        : role === "switch"
+        ? "switches"
+        : role === "gateway"
+        ? "gateways"
+        : role
+      : "all UniFi devices (gateway → switch → AP)";
+    if (!window.confirm(`Restart ${label}?\n\nNetwork connectivity may drop briefly.`)) {
+      return;
+    }
     this._restartAllRunning = true;
     this._error = null;
     this._scheduleMsg = null;
     this._render();
     try {
-      const result = await this._hass.connection.sendMessagePromise({
-        type: "unifi_mgmt/panel/restart_all",
-      });
+      const payload = { notify: true };
+      if (role) payload.role = role;
+      const result = await this._ws("unifi_mgmt/panel/restart_all", payload, 120000);
       this._scheduleMsg =
         `Ordered restart finished: ${result.restarted || 0} requested` +
         (result.failed ? `, ${result.failed} failed` : "");
-      setTimeout(() => this._loadDevices(), 2000);
+      await this._loadHistory();
+      setTimeout(() => this._loadDevices(true), 2000);
       this._loadSchedule();
     } catch (err) {
       this._error = err.message || String(err);
@@ -124,10 +224,7 @@ class UnifiMgmtPanel extends HTMLElement {
     this._scheduleMsg = null;
     this._render();
     try {
-      const result = await this._hass.connection.sendMessagePromise({
-        type: "unifi_mgmt/panel/schedule/set",
-        ...partial,
-      });
+      const result = await this._ws("unifi_mgmt/panel/schedule/set", partial);
       this._schedule = result.schedule || this._schedule;
       this._scheduleMsg = "Schedule saved";
     } catch (err) {
@@ -138,8 +235,24 @@ class UnifiMgmtPanel extends HTMLElement {
     }
   }
 
+  async _saveSettings(partial) {
+    if (!this._hass) return;
+    try {
+      const result = await this._ws("unifi_mgmt/panel/settings/set", partial);
+      this._settings = result.settings || this._settings;
+      this._scheduleMsg = "Settings saved";
+      this._render();
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._render();
+    }
+  }
+
   _filteredDevices() {
     let list = [...this._devices];
+    if (this._offlineOnly) {
+      list = list.filter((d) => d.online === false);
+    }
     const q = this._filter.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -147,9 +260,11 @@ class UnifiMgmtPanel extends HTMLElement {
           (d.name || "").toLowerCase().includes(q) ||
           (d.model || "").toLowerCase().includes(q) ||
           (d.ip || "").toLowerCase().includes(q) ||
-          (d.role_label || "").toLowerCase().includes(q)
+          (d.role_label || "").toLowerCase().includes(q) ||
+          (d.site || "").toLowerCase().includes(q)
       );
     }
+    const rank = { gateway: 0, switch: 1, ap: 2, other: 3 };
     if (this._sort === "name") {
       list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     } else if (this._sort === "model") {
@@ -161,9 +276,9 @@ class UnifiMgmtPanel extends HTMLElement {
         if (ao !== bo) return ao - bo;
         return (a.name || "").localeCompare(b.name || "");
       });
+    } else if (this._sort === "site") {
+      list.sort((a, b) => (a.site || "").localeCompare(b.site || "") || (a.name || "").localeCompare(b.name || ""));
     } else {
-      // role (server already sorts by role; keep online then name within)
-      const rank = { gateway: 0, switch: 1, ap: 2, other: 3 };
       list.sort((a, b) => {
         const ra = rank[a.role] ?? 9;
         const rb = rank[b.role] ?? 9;
@@ -178,25 +293,18 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   _statusBadge(device) {
-    if (device.online === true) {
-      return `<span class="badge online">Online</span>`;
-    }
-    if (device.online === false) {
-      return `<span class="badge offline">Offline</span>`;
-    }
+    if (device.online === true) return `<span class="badge online">Online</span>`;
+    if (device.online === false) return `<span class="badge offline">Offline</span>`;
     return `<span class="badge unknown">Unknown</span>`;
   }
 
   _roleBadge(device) {
     const role = device.role || "other";
-    const label = device.role_label || role;
-    return `<span class="badge role ${role}">${this._escape(label)}</span>`;
+    return `<span class="badge role ${role}">${this._escape(device.role_label || role)}</span>`;
   }
 
   _formatUptime(val) {
-    if (val == null || val === "" || val === "unknown" || val === "unavailable") {
-      return "—";
-    }
+    if (val == null || val === "" || val === "unknown" || val === "unavailable") return "—";
     const num = Number(val);
     if (!Number.isNaN(num) && num > 1e9) {
       const seconds = Math.floor(Date.now() / 1000 - num);
@@ -208,7 +316,6 @@ class UnifiMgmtPanel extends HTMLElement {
       if (h > 0) return `${h}h ${m}m`;
       return `${m}m`;
     }
-    // ISO timestamp from UniFi
     if (typeof val === "string" && val.includes("T")) {
       try {
         const t = Date.parse(val);
@@ -251,27 +358,15 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   _monthName(n) {
-    return (
-      [
-        "",
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-      ][n] || String(n)
-    );
+    return ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][n] || String(n);
   }
 
-  _restartableCount() {
-    return this._devices.filter((d) => d.can_restart).length;
+  _countByRole(role) {
+    return this._devices.filter((d) => d.role === role && d.can_restart).length;
+  }
+
+  _offlineCount() {
+    return this._devices.filter((d) => d.online === false).length;
   }
 
   _renderSchedule() {
@@ -281,19 +376,26 @@ class UnifiMgmtPanel extends HTMLElement {
     }
     const freq = s.frequency || "off";
     const enabled = !!s.enabled && freq !== "off";
+    const settings = this._settings || { delay_between_devices: 5, delay_between_roles: 30 };
+
+    const historyRows = (this._history || [])
+      .slice(0, 8)
+      .map(
+        (h) =>
+          `<div class="hist-row"><span>${this._escape(this._formatWhen(h.at))}</span><span>${
+            h.role_filter ? this._escape(h.role_filter) : "all"
+          }</span><span>${h.restarted || 0} ok${h.failed ? ` / ${h.failed} fail` : ""}</span></div>`
+      )
+      .join("");
 
     return `
       <div class="schedule-card">
         <div class="schedule-header">
           <div>
             <div class="schedule-title">Ordered restart schedule</div>
-            <div class="schedule-sub">
-              Gateways first, then switches, then access points.
-              Short pauses between devices and between tiers.
-            </div>
+            <div class="schedule-sub">Gateways first, then switches, then access points.</div>
           </div>
         </div>
-
         <div class="schedule-row">
           <label>Frequency</label>
           <select id="sched-freq">
@@ -303,120 +405,62 @@ class UnifiMgmtPanel extends HTMLElement {
             <option value="yearly" ${freq === "yearly" ? "selected" : ""}>Yearly</option>
           </select>
         </div>
-
         ${
           freq === "weekly"
-            ? `<div class="schedule-row">
-                 <label>Weekday</label>
-                 <select id="sched-weekday">
-                   ${[0, 1, 2, 3, 4, 5, 6]
-                     .map(
-                       (d) =>
-                         `<option value="${d}" ${
-                           Number(s.weekday) === d ? "selected" : ""
-                         }>${this._weekdayName(d)}</option>`
-                     )
-                     .join("")}
-                 </select>
-               </div>`
+            ? `<div class="schedule-row"><label>Weekday</label><select id="sched-weekday">${[0, 1, 2, 3, 4, 5, 6]
+                .map((d) => `<option value="${d}" ${Number(s.weekday) === d ? "selected" : ""}>${this._weekdayName(d)}</option>`)
+                .join("")}</select></div>`
             : ""
         }
-
         ${
           freq === "monthly" || freq === "yearly"
-            ? `<div class="schedule-row">
-                 <label>Day of month</label>
-                 <select id="sched-dom">
-                   ${Array.from({ length: 28 }, (_, i) => i + 1)
-                     .map(
-                       (d) =>
-                         `<option value="${d}" ${
-                           Number(s.day_of_month) === d ? "selected" : ""
-                         }>${d}</option>`
-                     )
-                     .join("")}
-                 </select>
-               </div>`
+            ? `<div class="schedule-row"><label>Day of month</label><select id="sched-dom">${Array.from({ length: 28 }, (_, i) => i + 1)
+                .map((d) => `<option value="${d}" ${Number(s.day_of_month) === d ? "selected" : ""}>${d}</option>`)
+                .join("")}</select></div>`
             : ""
         }
-
         ${
           freq === "yearly"
-            ? `<div class="schedule-row">
-                 <label>Month</label>
-                 <select id="sched-month">
-                   ${Array.from({ length: 12 }, (_, i) => i + 1)
-                     .map(
-                       (m) =>
-                         `<option value="${m}" ${
-                           Number(s.month) === m ? "selected" : ""
-                         }>${this._monthName(m)}</option>`
-                     )
-                     .join("")}
-                 </select>
-               </div>`
+            ? `<div class="schedule-row"><label>Month</label><select id="sched-month">${Array.from({ length: 12 }, (_, i) => i + 1)
+                .map((m) => `<option value="${m}" ${Number(s.month) === m ? "selected" : ""}>${this._monthName(m)}</option>`)
+                .join("")}</select></div>`
             : ""
         }
-
         ${
           freq !== "off"
-            ? `<div class="schedule-row">
-                 <label>Time (local)</label>
-                 <div class="time-pair">
-                   <select id="sched-hour">
-                     ${Array.from({ length: 24 }, (_, i) => i)
-                       .map(
-                         (h) =>
-                           `<option value="${h}" ${
-                             Number(s.hour) === h ? "selected" : ""
-                           }>${String(h).padStart(2, "0")}</option>`
-                       )
-                       .join("")}
-                   </select>
-                   <span>:</span>
-                   <select id="sched-minute">
-                     ${[0, 15, 30, 45]
-                       .concat(
-                         Number(s.minute) % 15 !== 0 ? [Number(s.minute)] : []
-                       )
-                       .sort((a, b) => a - b)
-                       .map(
-                         (m) =>
-                           `<option value="${m}" ${
-                             Number(s.minute) === m ? "selected" : ""
-                           }>${String(m).padStart(2, "0")}</option>`
-                       )
-                       .join("")}
-                   </select>
-                 </div>
-               </div>`
+            ? `<div class="schedule-row"><label>Time (local)</label><div class="time-pair"><select id="sched-hour">${Array.from({ length: 24 }, (_, i) => i)
+                .map((h) => `<option value="${h}" ${Number(s.hour) === h ? "selected" : ""}>${String(h).padStart(2, "0")}</option>`)
+                .join("")}</select><span>:</span><select id="sched-minute">${[0, 15, 30, 45]
+                .concat(Number(s.minute) % 15 !== 0 ? [Number(s.minute)] : [])
+                .sort((a, b) => a - b)
+                .map((m) => `<option value="${m}" ${Number(s.minute) === m ? "selected" : ""}>${String(m).padStart(2, "0")}</option>`)
+                .join("")}</select></div></div>`
             : ""
         }
-
+        <div class="schedule-row">
+          <label>Delay between devices</label>
+          <input type="number" id="set-delay-dev" min="0" max="120" value="${settings.delay_between_devices}" style="width:5rem" />
+          <span class="muted">seconds</span>
+        </div>
+        <div class="schedule-row">
+          <label>Delay between tiers</label>
+          <input type="number" id="set-delay-role" min="0" max="600" value="${settings.delay_between_roles}" style="width:5rem" />
+          <span class="muted">seconds</span>
+        </div>
         <div class="schedule-meta">
-          <div><span class="muted">Status</span> ${
-            enabled ? `<span class="badge online">Scheduled</span>` : `<span class="badge unknown">Off</span>`
-          }</div>
-          <div><span class="muted">Next</span> ${this._escape(
-            this._formatWhen(s.next_run)
-          )}</div>
-          <div><span class="muted">Last run</span> ${this._escape(
-            this._formatWhen(s.last_run)
-          )}</div>
+          <div><span class="muted">Status</span> ${enabled ? `<span class="badge online">Scheduled</span>` : `<span class="badge unknown">Off</span>`}</div>
+          <div><span class="muted">Next</span> ${this._escape(this._formatWhen(s.next_run))}</div>
+          <div><span class="muted">Last run</span> ${this._escape(this._formatWhen(s.last_run))}</div>
         </div>
-
         <div class="schedule-actions">
-          <button class="primary" id="sched-save" ${
-            this._scheduleSaving ? "disabled" : ""
-          }>
-            ${this._scheduleSaving ? "Saving…" : "Save schedule"}
-          </button>
-          ${
-            this._scheduleMsg
-              ? `<span class="schedule-msg">${this._escape(this._scheduleMsg)}</span>`
-              : ""
-          }
+          <button class="primary" id="sched-save" ${this._scheduleSaving ? "disabled" : ""}>${this._scheduleSaving ? "Saving…" : "Save schedule & delays"}</button>
+          ${this._scheduleMsg ? `<span class="schedule-msg">${this._escape(this._scheduleMsg)}</span>` : ""}
         </div>
+        ${
+          historyRows
+            ? `<div class="hist"><div class="hist-title">Recent ordered restarts</div>${historyRows}</div>`
+            : ""
+        }
       </div>
     `;
   }
@@ -425,300 +469,110 @@ class UnifiMgmtPanel extends HTMLElement {
     const devices = this._filteredDevices();
     const onlineCount = this._devices.filter((d) => d.online === true).length;
     const total = this._devices.length;
-    const restartable = this._restartableCount();
+    const offline = this._offlineCount();
+    const restartable = this._devices.filter((d) => d.can_restart).length;
+    const g = this._countByRole("gateway");
+    const s = this._countByRole("switch");
+    const a = this._countByRole("ap");
+    const delayDev = (this._settings && this._settings.delay_between_devices) || 5;
+    const delayRole = (this._settings && this._settings.delay_between_roles) || 30;
 
     this.shadowRoot.innerHTML = `
       <style>
-        :host {
-          display: block;
-          padding: 16px;
-          font-family: var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif);
-          color: var(--primary-text-color);
-          background: var(--primary-background-color);
-          min-height: 100%;
-          box-sizing: border-box;
-        }
-        .header {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 12px;
-          margin-bottom: 16px;
-        }
-        h1 {
-          margin: 0;
-          font-size: 1.5rem;
-          font-weight: 500;
-        }
-        .stats {
-          color: var(--secondary-text-color);
-          font-size: 0.9rem;
-        }
-        .toolbar {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 8px;
-          margin-bottom: 16px;
-          align-items: center;
-        }
-        input[type="search"] {
-          flex: 1;
-          min-width: 180px;
-          padding: 8px 12px;
-          border: 1px solid var(--divider-color);
-          border-radius: 8px;
-          background: var(--card-background-color);
-          color: var(--primary-text-color);
-          font-size: 0.95rem;
-        }
-        select {
-          padding: 8px 12px;
-          border: 1px solid var(--divider-color);
-          border-radius: 8px;
-          background: var(--card-background-color);
-          color: var(--primary-text-color);
-        }
-        button.refresh, button.primary {
-          padding: 8px 14px;
-          border: none;
-          border-radius: 8px;
-          background: var(--primary-color);
-          color: var(--text-primary-color, #fff);
-          cursor: pointer;
-          font-weight: 500;
-        }
-        button.refresh:hover, button.primary:hover { filter: brightness(1.1); }
-        button.restart-all {
-          padding: 8px 14px;
-          border: 1px solid var(--primary-color);
-          border-radius: 8px;
-          background: transparent;
-          color: var(--primary-color);
-          cursor: pointer;
-          font-weight: 500;
-        }
-        button.restart-all:hover:not(:disabled) {
-          background: var(--primary-color);
-          color: var(--text-primary-color, #fff);
-        }
-        button.restart-all:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-        .grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-          gap: 12px;
-        }
-        .card {
-          background: var(--card-background-color);
-          border-radius: 12px;
-          padding: 16px;
-          box-shadow: var(--ha-card-box-shadow, 0 2px 4px rgba(0,0,0,0.1));
-          border: 1px solid var(--divider-color);
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .card-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: flex-start;
-          gap: 8px;
-        }
-        .name {
-          font-weight: 600;
-          font-size: 1.05rem;
-          word-break: break-word;
-        }
-        .model {
-          color: var(--secondary-text-color);
-          font-size: 0.85rem;
-        }
-        .badges {
-          display: flex;
-          flex-direction: column;
-          align-items: flex-end;
-          gap: 4px;
-        }
-        .badge {
-          font-size: 0.75rem;
-          padding: 2px 8px;
-          border-radius: 999px;
-          font-weight: 500;
-          white-space: nowrap;
-        }
-        .badge.online {
-          background: rgba(48, 209, 88, 0.2);
-          color: #30d158;
-        }
-        .badge.offline {
-          background: rgba(255, 69, 58, 0.2);
-          color: #ff453a;
-        }
-        .badge.unknown {
-          background: rgba(142, 142, 147, 0.2);
-          color: var(--secondary-text-color);
-        }
-        .badge.role {
-          background: rgba(10, 132, 255, 0.15);
-          color: var(--primary-color, #0a84ff);
-        }
-        .badge.role.gateway {
-          background: rgba(255, 159, 10, 0.2);
-          color: #ff9f0a;
-        }
-        .badge.role.switch {
-          background: rgba(94, 92, 230, 0.2);
-          color: #5e5ce6;
-        }
-        .badge.role.ap {
-          background: rgba(10, 132, 255, 0.2);
-          color: #0a84ff;
-        }
-        .badge.update {
-          background: rgba(255, 159, 10, 0.25);
-          color: #ff9f0a;
-        }
-        .meta {
-          display: grid;
-          grid-template-columns: auto 1fr;
-          gap: 4px 12px;
-          font-size: 0.85rem;
-        }
-        .meta dt { color: var(--secondary-text-color); }
-        .meta dd { margin: 0; }
-        .actions {
-          margin-top: auto;
-          display: flex;
-          gap: 8px;
-        }
-        button.restart {
-          flex: 1;
-          padding: 8px 12px;
-          border: 1px solid var(--divider-color);
-          border-radius: 8px;
-          background: transparent;
-          color: var(--primary-text-color);
-          cursor: pointer;
-          font-weight: 500;
-        }
-        button.restart:hover:not(:disabled) {
-          background: var(--primary-color);
-          color: var(--text-primary-color, #fff);
-          border-color: var(--primary-color);
-        }
-        button.restart:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-        .empty, .error, .loading {
-          text-align: center;
-          padding: 48px 16px;
-          color: var(--secondary-text-color);
-        }
+        :host { display:block; padding:16px; font-family: var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif); color: var(--primary-text-color); background: var(--primary-background-color); min-height:100%; box-sizing:border-box; }
+        .header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:16px; }
+        h1 { margin:0; font-size:1.5rem; font-weight:500; }
+        .stats { color: var(--secondary-text-color); font-size:0.9rem; }
+        .cache-pill { font-size:0.75rem; padding:2px 8px; border-radius:999px; background: rgba(142,142,147,0.2); color: var(--secondary-text-color); }
+        .cache-pill.live { background: rgba(48,209,88,0.2); color:#30d158; }
+        .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
+        input[type="search"] { flex:1; min-width:180px; padding:8px 12px; border:1px solid var(--divider-color); border-radius:8px; background: var(--card-background-color); color: var(--primary-text-color); font-size:0.95rem; }
+        select, input[type="number"] { padding:8px 12px; border:1px solid var(--divider-color); border-radius:8px; background: var(--card-background-color); color: var(--primary-text-color); }
+        button.refresh, button.primary { padding:8px 14px; border:none; border-radius:8px; background: var(--primary-color); color: var(--text-primary-color, #fff); cursor:pointer; font-weight:500; }
+        button.refresh:hover, button.primary:hover { filter:brightness(1.1); }
+        button.restart-all, button.role-btn, button.toggle { padding:8px 12px; border:1px solid var(--primary-color); border-radius:8px; background:transparent; color: var(--primary-color); cursor:pointer; font-weight:500; }
+        button.restart-all:hover:not(:disabled), button.role-btn:hover:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        button.toggle.active { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        button:disabled { opacity:0.5; cursor:not-allowed; }
+        .role-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+        .order-hint { font-size:0.8rem; color: var(--secondary-text-color); margin-bottom:12px; }
+        .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
+        .card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); display:flex; flex-direction:column; gap:10px; }
+        .card-header { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+        .name { font-weight:600; font-size:1.05rem; word-break:break-word; }
+        .model { color: var(--secondary-text-color); font-size:0.85rem; }
+        .badges { display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+        .badge { font-size:0.75rem; padding:2px 8px; border-radius:999px; font-weight:500; white-space:nowrap; }
+        .badge.online { background: rgba(48,209,88,0.2); color:#30d158; }
+        .badge.offline { background: rgba(255,69,58,0.2); color:#ff453a; }
+        .badge.unknown { background: rgba(142,142,147,0.2); color: var(--secondary-text-color); }
+        .badge.role { background: rgba(10,132,255,0.15); color: var(--primary-color, #0a84ff); }
+        .badge.role.gateway { background: rgba(255,159,10,0.2); color:#ff9f0a; }
+        .badge.role.switch { background: rgba(94,92,230,0.2); color:#5e5ce6; }
+        .badge.role.ap { background: rgba(10,132,255,0.2); color:#0a84ff; }
+        .badge.update { background: rgba(255,159,10,0.25); color:#ff9f0a; }
+        .meta { display:grid; grid-template-columns: auto 1fr; gap:4px 12px; font-size:0.85rem; }
+        .meta dt { color: var(--secondary-text-color); } .meta dd { margin:0; }
+        .actions { margin-top:auto; display:flex; gap:8px; }
+        button.restart { flex:1; padding:8px 12px; border:1px solid var(--divider-color); border-radius:8px; background:transparent; color: var(--primary-text-color); cursor:pointer; font-weight:500; }
+        button.restart:hover:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+        .empty, .error, .loading { text-align:center; padding:48px 16px; color: var(--secondary-text-color); }
         .error { color: var(--error-color, #ff453a); }
-        a.device-link {
-          color: var(--primary-color);
-          text-decoration: none;
-          font-size: 0.85rem;
-        }
-        a.device-link:hover { text-decoration: underline; }
-
-        .schedule-card {
-          background: var(--card-background-color);
-          border-radius: 12px;
-          padding: 16px;
-          border: 1px solid var(--divider-color);
-          margin-bottom: 16px;
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-        }
-        .schedule-title {
-          font-weight: 600;
-          font-size: 1.05rem;
-        }
-        .schedule-sub {
-          color: var(--secondary-text-color);
-          font-size: 0.85rem;
-          margin-top: 2px;
-        }
-        .schedule-row {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 8px 16px;
-        }
-        .schedule-row label {
-          min-width: 110px;
-          color: var(--secondary-text-color);
-          font-size: 0.9rem;
-        }
-        .time-pair {
-          display: flex;
-          align-items: center;
-          gap: 4px;
-        }
-        .schedule-meta {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 12px 20px;
-          font-size: 0.85rem;
-        }
-        .schedule-meta .muted {
-          color: var(--secondary-text-color);
-          margin-right: 6px;
-        }
-        .schedule-actions {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 12px;
-        }
-        .schedule-msg {
-          font-size: 0.85rem;
-          color: var(--secondary-text-color);
-        }
-        .order-hint {
-          font-size: 0.8rem;
-          color: var(--secondary-text-color);
-          margin-bottom: 12px;
-        }
+        a.device-link { color: var(--primary-color); text-decoration:none; font-size:0.85rem; }
+        .schedule-card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); margin-bottom:16px; display:flex; flex-direction:column; gap:12px; }
+        .schedule-title { font-weight:600; font-size:1.05rem; }
+        .schedule-sub { color: var(--secondary-text-color); font-size:0.85rem; margin-top:2px; }
+        .schedule-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; }
+        .schedule-row label { min-width:140px; color: var(--secondary-text-color); font-size:0.9rem; }
+        .time-pair { display:flex; align-items:center; gap:4px; }
+        .schedule-meta { display:flex; flex-wrap:wrap; gap:12px 20px; font-size:0.85rem; }
+        .schedule-meta .muted, .muted { color: var(--secondary-text-color); margin-right:6px; }
+        .schedule-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+        .schedule-msg { font-size:0.85rem; color: var(--secondary-text-color); }
+        .hist { border-top:1px solid var(--divider-color); padding-top:10px; }
+        .hist-title { font-weight:500; margin-bottom:6px; font-size:0.9rem; }
+        .hist-row { display:grid; grid-template-columns: 1.4fr 0.6fr 0.8fr; gap:8px; font-size:0.8rem; color: var(--secondary-text-color); padding:2px 0; }
       </style>
 
       <div class="header">
         <h1>UniFi Mgmt</h1>
-        <span class="stats">${onlineCount} online · ${total} devices</span>
+        <span class="stats">${onlineCount} online · ${total} devices${offline ? ` · ${offline} offline` : ""}</span>
+        ${
+          this._refreshing
+            ? `<span class="cache-pill">Verifying…</span>`
+            : this._fromCache
+            ? `<span class="cache-pill">Cached</span>`
+            : total
+            ? `<span class="cache-pill live">Live</span>`
+            : ""
+        }
       </div>
 
       ${this._renderSchedule()}
 
       <div class="toolbar">
-        <input type="search" placeholder="Filter by name, model, IP or role…" value="${this._escape(
-          this._filter
-        )}" id="filter" />
+        <input type="search" placeholder="Filter by name, model, IP, role or site…" value="${this._escape(this._filter)}" id="filter" />
         <select id="sort">
           <option value="role" ${this._sort === "role" ? "selected" : ""}>Sort by role</option>
           <option value="status" ${this._sort === "status" ? "selected" : ""}>Sort by status</option>
           <option value="name" ${this._sort === "name" ? "selected" : ""}>Sort by name</option>
           <option value="model" ${this._sort === "model" ? "selected" : ""}>Sort by model</option>
+          <option value="site" ${this._sort === "site" ? "selected" : ""}>Sort by site</option>
         </select>
+        <button class="toggle ${this._offlineOnly ? "active" : ""}" id="offline-only">Offline only${offline ? ` (${offline})` : ""}</button>
         <button class="refresh" id="refresh">Refresh</button>
-        <button class="restart-all" id="restart-all"
-          ${this._restartAllRunning || restartable === 0 ? "disabled" : ""}>
-          ${
-            this._restartAllRunning
-              ? "Restarting all…"
-              : `Restart all (${restartable})`
-          }
-        </button>
       </div>
 
-      <div class="order-hint">
-        Ordered restart sequence: Gateway → Switch → Access Point.
-        ~${5}s between devices, ~${30}s between tiers.
+      <div class="role-bar">
+        <button class="restart-all" id="restart-all" ${this._restartAllRunning || restartable === 0 ? "disabled" : ""}>
+          ${this._restartAllRunning ? "Restarting…" : `Restart all (${restartable})`}
+        </button>
+        <button class="role-btn" data-role="gateway" ${this._restartAllRunning || g === 0 ? "disabled" : ""}>Gateways (${g})</button>
+        <button class="role-btn" data-role="switch" ${this._restartAllRunning || s === 0 ? "disabled" : ""}>Switches (${s})</button>
+        <button class="role-btn" data-role="ap" ${this._restartAllRunning || a === 0 ? "disabled" : ""}>Access points (${a})</button>
       </div>
+
+      <div class="order-hint">Ordered sequence: Gateway → Switch → Access Point. ${delayDev}s between devices, ${delayRole}s between tiers.</div>
 
       ${
         this._loading
@@ -726,71 +580,52 @@ class UnifiMgmtPanel extends HTMLElement {
           : this._error
           ? `<div class="error">${this._escape(this._error)}</div>`
           : devices.length === 0
-          ? `<div class="empty">
-               ${
-                 total === 0
-                   ? "No UniFi Network devices found.<br>Make sure the official UniFi Network integration is set up and tracking network devices."
-                   : "No devices match the current filter."
-               }
-             </div>`
-          : `<div class="grid">
-               ${devices
-                 .map(
-                   (d) => `
-                 <div class="card">
-                   <div class="card-header">
-                     <div>
-                       <div class="name">${this._escape(d.name)}</div>
-                       <div class="model">${this._escape(d.model || "—")}</div>
-                     </div>
-                     <div class="badges">
-                       ${this._statusBadge(d)}
-                       ${this._roleBadge(d)}
-                       ${d.update_available ? '<span class="badge update">Update</span>' : ''}
-                     </div>
-                   </div>
-                   <dl class="meta">
-                     <dt>IP</dt><dd>${this._escape(d.ip || "—")}</dd>
-                     <dt>Firmware</dt><dd>${this._escape(d.sw_version || "—")}</dd>
-                     <dt>Uptime</dt><dd>${this._escape(
-                       this._formatUptime(d.uptime)
-                     )}</dd>
-                     ${
-                       d.clients != null
-                         ? `<dt>Clients</dt><dd>${d.clients}</dd>`
-                         : ""
-                     }
-                   </dl>
-                   <div class="actions">
-                     <button class="restart"
-                       data-id="${this._escape(d.device_id)}"
-                       ${
-                         !d.can_restart || this._restarting.has(d.device_id)
-                           ? "disabled"
-                           : ""
-                       }>
-                       ${
-                         this._restarting.has(d.device_id)
-                           ? "Restarting…"
-                           : d.can_restart
-                           ? "Restart"
-                           : "No restart"
-                       }
-                     </button>
-                     <a class="device-link" href="/config/devices/device/${
-                       d.device_id
-                     }" target="_top">
-                       Device →
-                     </a>
-                   </div>
-                 </div>`
-                 )
-                 .join("")}
-             </div>`
+          ? `<div class="empty">${
+              total === 0
+                ? "No UniFi Network devices found.<br>Make sure the official UniFi Network integration is set up."
+                : this._offlineOnly
+                ? "No offline devices."
+                : "No devices match the current filter."
+            }</div>`
+          : `<div class="grid">${devices
+              .map(
+                (d) => `
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="name">${this._escape(d.name)}</div>
+                  <div class="model">${this._escape(d.model || "—")}${d.site ? ` · ${this._escape(d.site)}` : ""}</div>
+                </div>
+                <div class="badges">
+                  ${this._statusBadge(d)}
+                  ${this._roleBadge(d)}
+                  ${d.update_available ? '<span class="badge update">Update</span>' : ""}
+                </div>
+              </div>
+              <dl class="meta">
+                <dt>IP</dt><dd>${this._escape(d.ip || "—")}</dd>
+                <dt>Firmware</dt><dd>${this._escape(d.sw_version || "—")}</dd>
+                <dt>Uptime</dt><dd>${this._escape(this._formatUptime(d.uptime))}</dd>
+                ${d.clients != null ? `<dt>Clients</dt><dd>${d.clients}</dd>` : ""}
+              </dl>
+              <div class="actions">
+                <button class="restart" data-id="${this._escape(d.device_id)}" ${
+                  !d.can_restart || this._restarting.has(d.device_id) ? "disabled" : ""
+                }>${
+                  this._restarting.has(d.device_id)
+                    ? "Restarting…"
+                    : d.can_restart
+                    ? "Restart"
+                    : "No restart"
+                }</button>
+                <a class="device-link" href="/config/devices/device/${d.device_id}" target="_top">Device →</a>
+              </div>
+            </div>`
+              )
+              .join("")}</div>`
       }
     `;
 
-    // Wire events
     const filterEl = this.shadowRoot.getElementById("filter");
     if (filterEl) {
       filterEl.addEventListener("input", (e) => {
@@ -804,20 +639,16 @@ class UnifiMgmtPanel extends HTMLElement {
       });
     }
     const sortEl = this.shadowRoot.getElementById("sort");
-    if (sortEl) {
-      sortEl.addEventListener("change", (e) => {
-        this._sort = e.target.value;
-        this._render();
-      });
-    }
+    if (sortEl) sortEl.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
+    const offlineEl = this.shadowRoot.getElementById("offline-only");
+    if (offlineEl) offlineEl.addEventListener("click", () => { this._offlineOnly = !this._offlineOnly; this._render(); });
     const refreshEl = this.shadowRoot.getElementById("refresh");
-    if (refreshEl) {
-      refreshEl.addEventListener("click", () => this._loadDevices());
-    }
+    if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
     const restartAllEl = this.shadowRoot.getElementById("restart-all");
-    if (restartAllEl) {
-      restartAllEl.addEventListener("click", () => this._restartAll());
-    }
+    if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
+    this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
+      btn.addEventListener("click", () => this._restartAll(btn.getAttribute("data-role")));
+    });
     this.shadowRoot.querySelectorAll("button.restart[data-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-id");
@@ -825,7 +656,6 @@ class UnifiMgmtPanel extends HTMLElement {
       });
     });
 
-    // Schedule controls
     const saveBtn = this.shadowRoot.getElementById("sched-save");
     if (saveBtn) {
       saveBtn.addEventListener("click", () => {
@@ -842,15 +672,16 @@ class UnifiMgmtPanel extends HTMLElement {
         if (hour) payload.hour = Number(hour.value);
         const minute = this.shadowRoot.getElementById("sched-minute");
         if (minute) payload.minute = Number(minute.value);
-        if (payload.frequency === "off") {
-          payload.enabled = false;
-        } else {
-          payload.enabled = true;
-        }
+        payload.enabled = payload.frequency !== "off";
         this._saveSchedule(payload);
+        const dd = this.shadowRoot.getElementById("set-delay-dev");
+        const dr = this.shadowRoot.getElementById("set-delay-role");
+        const settings = {};
+        if (dd) settings.delay_between_devices = Number(dd.value);
+        if (dr) settings.delay_between_roles = Number(dr.value);
+        if (Object.keys(settings).length) this._saveSettings(settings);
       });
     }
-    // Live frequency change just re-renders local form state
     const freqEl = this.shadowRoot.getElementById("sched-freq");
     if (freqEl && this._schedule) {
       freqEl.addEventListener("change", (e) => {
@@ -862,11 +693,7 @@ class UnifiMgmtPanel extends HTMLElement {
 
   _escape(str) {
     if (str == null) return "";
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+    return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 }
 

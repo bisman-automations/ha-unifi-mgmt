@@ -29,7 +29,9 @@ from .panel import (
     _press_restart,
     _unifi_config_entry_ids,
 )
+from .history import async_get_history_manager
 from .schedule import async_get_schedule_manager
+from .settings import async_get_settings_manager
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +61,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     mgr.set_restart_callback(
         lambda: async_ordered_restart(hass, notify=True)
     )
+    await async_get_history_manager(hass)
+    await async_get_settings_manager(hass)
 
     async def handle_restart_device(call: ServiceCall) -> None:
         device_id = call.data[ATTR_DEVICE_ID]
