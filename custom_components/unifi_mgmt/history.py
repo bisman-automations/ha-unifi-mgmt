@@ -27,12 +27,23 @@ class HistoryManager:
         return list(self._entries)
 
     async def async_add(self, summary: dict[str, Any]) -> list[dict[str, Any]]:
+        results = summary.get("results") or []
+        compact = [
+            {
+                "device_id": r.get("device_id"),
+                "name": r.get("name"),
+                "role": r.get("role"),
+                "status": r.get("status"),
+            }
+            for r in results
+        ]
         entry = {
             "at": dt_util.now().isoformat(),
             "role_filter": summary.get("role_filter"),
             "restarted": summary.get("restarted", 0),
             "failed": summary.get("failed", 0),
             "status": summary.get("status", "completed"),
+            "results": compact,
         }
         self._entries.insert(0, entry)
         self._entries = self._entries[:HISTORY_MAX]

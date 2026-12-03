@@ -58,6 +58,9 @@ def cache_age_seconds(record: dict[str, Any] | None) -> float | None:
     return max(0.0, time.time() - float(record.get("updated_at") or 0))
 
 
-def is_fresh(record: dict[str, Any] | None, max_age: float = DEVICE_CACHE_MAX_AGE) -> bool:
+def is_fresh(
+    record: dict[str, Any] | None,
+    max_age: float = DEVICE_CACHE_MAX_AGE,
+) -> bool:
     age = cache_age_seconds(record)
     return age is not None and age <= max_age

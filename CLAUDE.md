@@ -23,6 +23,11 @@ presses existing restart button entities.
 - `panel.py` — websocket commands + panel registration
 - `frontend/unifi-mgmt-panel.js` — the dashboard UI
 - `config_flow.py` — single-instance flow; aborts if UniFi is not present
+- `schedule.py` — weekly/monthly/yearly ordered restart timer
+- `history.py` — last ordered runs
+- `settings.py` — delays and gateway offline alert
+- `monitor.py` — gateway offline notifications
+- `cache.py` — in-memory device list cache
 
 ## Standards
 
@@ -38,5 +43,15 @@ The shared rules block below applies.
   ha-rainbird-extended, ha-media-mgmt, …).
 - Keep the integration lightweight: no second API client, no duplicate
   sensors for data the UniFi integration already provides.
-- Releases follow the organisation draft-release workflow; never move or
-  rewrite tags.
+- Admin-only sidebar panels use `panel_custom` + a static JS module.
+- Services must be declared in `services.yaml` and registered in
+  `async_setup`.
+- Diagnostics live in `diagnostics.py` and redact sensitive fields.
+- Version in `manifest.json` is the source of truth; bump on every release.
+- Changelog follows Keep a Changelog with compare links between tags.
+- GitHub Actions call the reusable workflows in
+  `bisman-automations/.github`.
+- Do not invent new domains or config entry patterns without matching a
+  sibling integration first.
+
+---

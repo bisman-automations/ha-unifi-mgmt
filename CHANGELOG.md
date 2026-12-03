@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.5] - 2026-12-03
+
+### Added
+
+- Dry-run ordered restart (preview plan without pressing buttons).
+- Per-device **last restarted** from ordered-run history.
+- **Open in UniFi** link when the device has a configuration URL.
+- Optional **gateway offline** persistent notification.
+- Device-list debug counts in the websocket response.
+- Broader UniFi device matching (identifiers, restart buttons, name tokens).
+
+### Fixed
+
+- Missing history / settings websocket handlers (panel could hang on load).
+- Pytest import path for `custom_components` on CI.
+- Org validation: badges, My buttons, changelog compare links, ruff isort.
+
 ## [0.0.4] - 2026-12-03
 
 ### Added
@@ -59,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
-[0.0.4]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.4
-[0.0.3]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.3
-[0.0.2]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.2
+[0.0.5]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.4...v0.0.5
+[0.0.4]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.3...v0.0.4
+[0.0.3]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/bisman-automations/ha-unifi-mgmt/releases/tag/v0.0.1

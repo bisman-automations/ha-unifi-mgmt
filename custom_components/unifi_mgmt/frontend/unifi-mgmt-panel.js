@@ -21,6 +21,8 @@ class UnifiMgmtPanel extends HTMLElement {
     this._history = [];
     this._cacheInfo = null;
     this._fromCache = false;
+    this._debug = null;
+    this._dryRun = null;
   }
 
   set hass(hass) {
@@ -104,6 +106,7 @@ class UnifiMgmtPanel extends HTMLElement {
         fingerprint: result.fingerprint,
         stale: result.stale,
       };
+      this._debug = result.debug || null;
       this._persistLocalCache(this._devices);
       this._loading = false;
       this._refreshing = false;
@@ -231,6 +234,25 @@ class UnifiMgmtPanel extends HTMLElement {
       this._error = err.message || String(err);
     } finally {
       this._scheduleSaving = false;
+      this._render();
+    }
+  }
+
+  async _dryRunPlan(role = null) {
+    try {
+      const payload = role ? { role } : {};
+      const result = await this._ws("unifi_mgmt/panel/dry_run", payload);
+      this._dryRun = result;
+      const lines = (result.plan || [])
+        .map((p, i) => `${i + 1}. [${p.role}] ${p.name}`)
+        .join("\n");
+      window.alert(
+        `Dry-run: ${result.count || 0} device(s)\n` +
+          `Delays: ${result.delay_between_devices}s / ${result.delay_between_roles}s\n\n` +
+          (lines || "(none)")
+      );
+    } catch (err) {
+      this._error = err.message || String(err);
       this._render();
     }
   }
@@ -447,6 +469,13 @@ class UnifiMgmtPanel extends HTMLElement {
           <input type="number" id="set-delay-role" min="0" max="600" value="${settings.delay_between_roles}" style="width:5rem" />
           <span class="muted">seconds</span>
         </div>
+        <div class="schedule-row">
+          <label>Gateway offline alert</label>
+          <select id="set-gw-notify">
+            <option value="true" ${settings.gateway_offline_notify !== false ? "selected" : ""}>On</option>
+            <option value="false" ${settings.gateway_offline_notify === false ? "selected" : ""}>Off</option>
+          </select>
+        </div>
         <div class="schedule-meta">
           <div><span class="muted">Status</span> ${enabled ? `<span class="badge online">Scheduled</span>` : `<span class="badge unknown">Off</span>`}</div>
           <div><span class="muted">Next</span> ${this._escape(this._formatWhen(s.next_run))}</div>
@@ -570,6 +599,7 @@ class UnifiMgmtPanel extends HTMLElement {
         <button class="role-btn" data-role="gateway" ${this._restartAllRunning || g === 0 ? "disabled" : ""}>Gateways (${g})</button>
         <button class="role-btn" data-role="switch" ${this._restartAllRunning || s === 0 ? "disabled" : ""}>Switches (${s})</button>
         <button class="role-btn" data-role="ap" ${this._restartAllRunning || a === 0 ? "disabled" : ""}>Access points (${a})</button>
+        <button class="role-btn" id="dry-run">Dry-run</button>
       </div>
 
       <div class="order-hint">Ordered sequence: Gateway → Switch → Access Point. ${delayDev}s between devices, ${delayRole}s between tiers.</div>
@@ -582,7 +612,11 @@ class UnifiMgmtPanel extends HTMLElement {
           : devices.length === 0
           ? `<div class="empty">${
               total === 0
-                ? "No UniFi Network devices found.<br>Make sure the official UniFi Network integration is set up."
+                ? `No UniFi Network devices found.<br>Make sure the official UniFi Network integration is set up.${
+                    this._debug
+                      ? `<br><br><span class="muted">Debug: UniFi entries=${this._debug.unifi_entry_count}, linked devices=${this._debug.unifi_linked_devices}, shown=${this._debug.shown}</span>`
+                      : ""
+                  }`
                 : this._offlineOnly
                 ? "No offline devices."
                 : "No devices match the current filter."
@@ -607,6 +641,7 @@ class UnifiMgmtPanel extends HTMLElement {
                 <dt>Firmware</dt><dd>${this._escape(d.sw_version || "—")}</dd>
                 <dt>Uptime</dt><dd>${this._escape(this._formatUptime(d.uptime))}</dd>
                 ${d.clients != null ? `<dt>Clients</dt><dd>${d.clients}</dd>` : ""}
+                ${d.last_restarted ? `<dt>Last restart</dt><dd>${this._escape(this._formatWhen(d.last_restarted))}</dd>` : ""}
               </dl>
               <div class="actions">
                 <button class="restart" data-id="${this._escape(d.device_id)}" ${
@@ -619,6 +654,7 @@ class UnifiMgmtPanel extends HTMLElement {
                     : "No restart"
                 }</button>
                 <a class="device-link" href="/config/devices/device/${d.device_id}" target="_top">Device →</a>
+                ${d.configuration_url ? `<a class="device-link" href="${this._escape(d.configuration_url)}" target="_blank" rel="noopener">UniFi →</a>` : ""}
               </div>
             </div>`
               )
@@ -646,6 +682,8 @@ class UnifiMgmtPanel extends HTMLElement {
     if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
     const restartAllEl = this.shadowRoot.getElementById("restart-all");
     if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
+    const dryRunEl = this.shadowRoot.getElementById("dry-run");
+    if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
     this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
       btn.addEventListener("click", () => this._restartAll(btn.getAttribute("data-role")));
     });
@@ -679,6 +717,8 @@ class UnifiMgmtPanel extends HTMLElement {
         const settings = {};
         if (dd) settings.delay_between_devices = Number(dd.value);
         if (dr) settings.delay_between_roles = Number(dr.value);
+        const gw = this.shadowRoot.getElementById("set-gw-notify");
+        if (gw) settings.gateway_offline_notify = gw.value === "true";
         if (Object.keys(settings).length) this._saveSettings(settings);
       });
     }

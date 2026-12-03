@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -21,18 +22,18 @@ from .const import (
     SERVICE_RESTART_ALL,
     SERVICE_RESTART_DEVICE,
 )
+from .history import async_get_history_manager
+from .monitor import async_setup_gateway_monitor
 from .panel import (
-    async_ordered_restart,
-    async_register_panel,
-    async_setup_panel_api,
     _find_restart_button,
     _press_restart,
     _unifi_config_entry_ids,
+    async_ordered_restart,
+    async_register_panel,
+    async_setup_panel_api,
 )
-from .history import async_get_history_manager
 from .schedule import async_get_schedule_manager
 from .settings import async_get_settings_manager
-from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,11 +59,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_register_panel(hass)
 
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(
-        lambda: async_ordered_restart(hass, notify=True)
-    )
+    mgr.set_restart_callback(lambda: async_ordered_restart(hass, notify=True))
     await async_get_history_manager(hass)
     await async_get_settings_manager(hass)
+    await async_setup_gateway_monitor(hass)
 
     async def handle_restart_device(call: ServiceCall) -> None:
         device_id = call.data[ATTR_DEVICE_ID]
@@ -77,7 +77,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         entity_id = _find_restart_button(hass, device_id, entity_reg)
         if entity_id is None:
             raise ValueError(
-                "No restart button for this device (UniFi admin privileges required)"
+                "No restart button for this device "
+                "(UniFi admin privileges required)"
             )
         await _press_restart(hass, entity_id)
         _LOGGER.info("Service restart_device: %s → %s", device_id, entity_id)
@@ -113,9 +114,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up UniFi Mgmt from a config entry."""
     await async_register_panel(hass, update=True)
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(
-        lambda: async_ordered_restart(hass, notify=True)
-    )
+    mgr.set_restart_callback(lambda: async_ordered_restart(hass, notify=True))
+    await async_setup_gateway_monitor(hass)
     return True
 
 
