@@ -1,4 +1,4 @@
-"""User settings for UniFi Mgmt (delays, alerts)."""
+"""User settings for UniFi Mgmt (delays, alerts, restart order)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "delay_between_devices": DEFAULT_DELAY_BETWEEN_DEVICES,
     "delay_between_roles": DEFAULT_DELAY_BETWEEN_ROLES,
     "gateway_offline_notify": True,
+    # Ordered list of Home Assistant device_ids. Empty = use role order.
+    "restart_order": [],
 }
 
 
@@ -36,6 +38,10 @@ class SettingsManager:
         if data:
             merged = dict(DEFAULT_SETTINGS)
             merged.update(data)
+            order = merged.get("restart_order") or []
+            if not isinstance(order, list):
+                order = []
+            merged["restart_order"] = [str(x) for x in order]
             self._data = merged
 
     @property
@@ -60,6 +66,11 @@ class SettingsManager:
     def gateway_offline_notify(self) -> bool:
         return bool(self._data.get("gateway_offline_notify", True))
 
+    @property
+    def restart_order(self) -> list[str]:
+        order = self._data.get("restart_order") or []
+        return [str(x) for x in order]
+
     async def async_update(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Apply updates and persist."""
         if "delay_between_devices" in updates:
@@ -74,6 +85,13 @@ class SettingsManager:
             self._data["gateway_offline_notify"] = bool(
                 updates["gateway_offline_notify"]
             )
+        if "restart_order" in updates:
+            order = updates["restart_order"]
+            if order is None:
+                order = []
+            if not isinstance(order, list):
+                raise ValueError("restart_order must be a list of device_ids")
+            self._data["restart_order"] = [str(x) for x in order]
         await self._store.async_save(self._data)
         return self.data
 

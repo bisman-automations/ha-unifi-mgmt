@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.7] - 2026-12-03
+
+### Added
+
+- **Configurable restart order** — reorder individual restartable devices
+  with ↑ / ↓, then Save. Used by Restart all, scheduled runs, and dry-run.
+- Reset to default role order (Gateway → Switch → Access Point).
+- New devices not yet in a saved order are appended using the role default.
+- Role-only restart buttons still use role tiers (custom order is for full runs).
+- Inter-tier delay still applies when consecutive devices change role; otherwise
+  the between-device delay is used.
+
 ## [0.0.6] - 2026-12-03
 
 ### Added
@@ -94,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[0.0.7]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.3...v0.0.4

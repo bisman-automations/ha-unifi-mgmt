@@ -344,6 +344,64 @@ async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
     )
 
 
+
+def _default_role_plan(
+    devices: list[dict[str, Any]], role_filter: str | None
+) -> list[dict[str, Any]]:
+    """Build restart plan from role tiers (gateway → switch → AP → other)."""
+    by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
+    for d in devices:
+        if not (d.get("can_restart") and d.get("restart_entity_id")):
+            continue
+        if role_filter and d.get("role") != role_filter:
+            continue
+        by_role.setdefault(d["role"], []).append(d)
+    order = (role_filter,) if role_filter else RESTART_ORDER
+    plan: list[dict[str, Any]] = []
+    for role in order:
+        plan.extend(by_role.get(role) or [])
+    return plan
+
+
+def _build_restart_plan(
+    devices: list[dict[str, Any]],
+    *,
+    role_filter: str | None,
+    custom_order: list[str] | None,
+) -> list[dict[str, Any]]:
+    """Build ordered restart plan.
+
+    When custom_order is set (and no role_filter), devices are sorted by that
+    list of device_ids. Unknown/new restartable devices are appended in the
+    default role order. Role filter always uses role tiers only.
+    """
+    restartable = [
+        d
+        for d in devices
+        if d.get("can_restart") and d.get("restart_entity_id")
+    ]
+    if role_filter:
+        return [d for d in _default_role_plan(devices, role_filter)]
+
+    if not custom_order:
+        return _default_role_plan(devices, None)
+
+    by_id = {d["device_id"]: d for d in restartable}
+    plan: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for device_id in custom_order:
+        device = by_id.get(device_id)
+        if device and device_id not in seen:
+            plan.append(device)
+            seen.add(device_id)
+    # Append any new restartable devices not in the saved order
+    for device in _default_role_plan(devices, None):
+        if device["device_id"] not in seen:
+            plan.append(device)
+            seen.add(device["device_id"])
+    return plan
+
+
 async def async_ordered_restart(
     hass: HomeAssistant,
     *,
@@ -357,22 +415,12 @@ async def async_ordered_restart(
     settings = await async_get_settings_manager(hass)
     delay_devices = settings.delay_between_devices
     delay_roles = settings.delay_between_roles
+    custom_order = settings.restart_order
 
     devices = _build_device_list(hass)
-    by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
-    for d in devices:
-        if not (d.get("can_restart") and d.get("restart_entity_id")):
-            continue
-        if role_filter and d.get("role") != role_filter:
-            continue
-        by_role.setdefault(d["role"], []).append(d)
-
-    order = (role_filter,) if role_filter else RESTART_ORDER
-    plan: list[dict[str, Any]] = []
-    for role in order:
-        for device in by_role.get(role) or []:
-            plan.append(device)
-
+    plan = _build_restart_plan(
+        devices, role_filter=role_filter, custom_order=custom_order
+    )
     total = len(plan)
     results: list[dict[str, Any]] = []
 
@@ -406,75 +454,64 @@ async def async_ordered_restart(
         )
 
     step = 0
-    for idx, role in enumerate(order):
-        group = by_role.get(role) or []
-        if not group:
+    for i, device in enumerate(plan):
+        step += 1
+        role = device.get("role") or "other"
+        entity_id = device["restart_entity_id"]
+        _set_progress(
+            phase="restarting",
+            index=step,
+            current_name=device["name"],
+            current_role=role,
+            current_device_id=device["device_id"],
+            completed=[r for r in results if r["status"] == "restart_requested"],
+            failed=[r for r in results if r["status"] == "failed"],
+        )
+        try:
+            await _press_restart(hass, entity_id)
+            results.append(
+                {
+                    "device_id": device["device_id"],
+                    "name": device["name"],
+                    "role": role,
+                    "status": "restart_requested",
+                }
+            )
+            _LOGGER.info(
+                "Ordered restart (%s/%s): %s (%s) → %s",
+                step,
+                total,
+                device["name"],
+                role,
+                entity_id,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.exception(
+                "Ordered restart failed for %s (%s)", device["name"], role
+            )
+            results.append(
+                {
+                    "device_id": device["device_id"],
+                    "name": device["name"],
+                    "role": role,
+                    "status": "failed",
+                    "error": str(err),
+                }
+            )
+        _set_progress(
+            phase="restarting",
+            index=step,
+            current_name=device["name"],
+            current_role=role,
+            current_device_id=device["device_id"],
+            completed=[r for r in results if r["status"] == "restart_requested"],
+            failed=[r for r in results if r["status"] == "failed"],
+        )
+        if i >= len(plan) - 1:
             continue
-        for i, device in enumerate(group):
-            step += 1
-            entity_id = device["restart_entity_id"]
-            _set_progress(
-                phase="restarting",
-                index=step,
-                current_name=device["name"],
-                current_role=role,
-                current_device_id=device["device_id"],
-                completed=[r for r in results if r["status"] == "restart_requested"],
-                failed=[r for r in results if r["status"] == "failed"],
-            )
-            try:
-                await _press_restart(hass, entity_id)
-                results.append(
-                    {
-                        "device_id": device["device_id"],
-                        "name": device["name"],
-                        "role": role,
-                        "status": "restart_requested",
-                    }
-                )
-                _LOGGER.info(
-                    "Ordered restart (%s/%s): %s (%s) → %s",
-                    step,
-                    total,
-                    device["name"],
-                    role,
-                    entity_id,
-                )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.exception(
-                    "Ordered restart failed for %s (%s)", device["name"], role
-                )
-                results.append(
-                    {
-                        "device_id": device["device_id"],
-                        "name": device["name"],
-                        "role": role,
-                        "status": "failed",
-                        "error": str(err),
-                    }
-                )
-            _set_progress(
-                phase="restarting",
-                index=step,
-                current_name=device["name"],
-                current_role=role,
-                current_device_id=device["device_id"],
-                completed=[r for r in results if r["status"] == "restart_requested"],
-                failed=[r for r in results if r["status"] == "failed"],
-            )
-            if i < len(group) - 1 and delay_devices:
-                _set_progress(
-                    phase="waiting_device",
-                    index=step,
-                    current_name=device["name"],
-                    current_role=role,
-                    wait_seconds=delay_devices,
-                    completed=[r for r in results if r["status"] == "restart_requested"],
-                    failed=[r for r in results if r["status"] == "failed"],
-                )
-                await asyncio.sleep(delay_devices)
-        remaining = any(by_role.get(r) for r in order[idx + 1 :])
-        if remaining and delay_roles:
+        next_role = plan[i + 1].get("role") or "other"
+        # Extra pause when the next device is a different role tier
+        if next_role != role and delay_roles:
             _set_progress(
                 phase="waiting_tier",
                 index=step,
@@ -484,6 +521,17 @@ async def async_ordered_restart(
                 failed=[r for r in results if r["status"] == "failed"],
             )
             await asyncio.sleep(delay_roles)
+        elif delay_devices:
+            _set_progress(
+                phase="waiting_device",
+                index=step,
+                current_name=device["name"],
+                current_role=role,
+                wait_seconds=delay_devices,
+                completed=[r for r in results if r["status"] == "restart_requested"],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
+            await asyncio.sleep(delay_devices)
 
     try:
         mgr = await async_get_schedule_manager(hass)
@@ -788,6 +836,7 @@ async def websocket_get_settings(
             vol.Coerce(int), vol.Range(min=0, max=600)
         ),
         vol.Optional("gateway_offline_notify"): bool,
+        vol.Optional("restart_order"): [str],
     }
 )
 @websocket_api.require_admin
@@ -805,6 +854,7 @@ async def websocket_set_settings(
             "delay_between_devices",
             "delay_between_roles",
             "gateway_offline_notify",
+            "restart_order",
         )
         if k in msg
     }
@@ -828,35 +878,29 @@ async def websocket_dry_run(
     """Preview ordered restart without pressing any buttons."""
     role_filter = msg.get("role")
     devices = _build_device_list(hass)
-    by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
-    for d in devices:
-        if not (d.get("can_restart") and d.get("restart_entity_id")):
-            continue
-        if role_filter and d.get("role") != role_filter:
-            continue
-        by_role.setdefault(d["role"], []).append(d)
-
-    order = (role_filter,) if role_filter else RESTART_ORDER
-    plan: list[dict[str, Any]] = []
-    for role in order:
-        for device in by_role.get(role) or []:
-            plan.append(
-                {
-                    "device_id": device["device_id"],
-                    "name": device["name"],
-                    "role": role,
-                    "role_label": device.get("role_label"),
-                    "restart_entity_id": device["restart_entity_id"],
-                }
-            )
-
     settings = await async_get_settings_manager(hass)
+    raw_plan = _build_restart_plan(
+        devices,
+        role_filter=role_filter,
+        custom_order=settings.restart_order,
+    )
+    plan = [
+        {
+            "device_id": device["device_id"],
+            "name": device["name"],
+            "role": device.get("role"),
+            "role_label": device.get("role_label"),
+            "restart_entity_id": device["restart_entity_id"],
+        }
+        for device in raw_plan
+    ]
     connection.send_result(
         msg["id"],
         {
             "plan": plan,
             "count": len(plan),
             "role_filter": role_filter,
+            "custom_order": bool(settings.restart_order) and not role_filter,
             "delay_between_devices": settings.delay_between_devices,
             "delay_between_roles": settings.delay_between_roles,
         },

@@ -26,6 +26,8 @@ class UnifiMgmtPanel extends HTMLElement {
     this._progress = null;
     this._progressTimer = null;
     this._progressUnsub = null;
+    this._orderDraft = null;
+    this._orderSaving = false;
   }
 
   set hass(hass) {
@@ -155,6 +157,136 @@ class UnifiMgmtPanel extends HTMLElement {
       return `Starting ordered restart… 0/${total}`;
     }
     return `Ordered restart in progress… ${idx}/${total}`;
+  }
+
+  
+  _restartableOrdered() {
+    const restartable = this._devices.filter((d) => d.can_restart);
+    const saved = (this._settings && this._settings.restart_order) || [];
+    if (this._orderDraft) {
+      const byId = Object.fromEntries(restartable.map((d) => [d.device_id, d]));
+      const list = [];
+      const seen = new Set();
+      for (const id of this._orderDraft) {
+        if (byId[id] && !seen.has(id)) {
+          list.push(byId[id]);
+          seen.add(id);
+        }
+      }
+      for (const d of restartable) {
+        if (!seen.has(d.device_id)) list.push(d);
+      }
+      return list;
+    }
+    if (saved.length) {
+      const byId = Object.fromEntries(restartable.map((d) => [d.device_id, d]));
+      const list = [];
+      const seen = new Set();
+      for (const id of saved) {
+        if (byId[id] && !seen.has(id)) {
+          list.push(byId[id]);
+          seen.add(id);
+        }
+      }
+      // append missing in default visual order (current devices order is role-sorted)
+      for (const d of restartable) {
+        if (!seen.has(d.device_id)) list.push(d);
+      }
+      return list;
+    }
+    return restartable;
+  }
+
+  _moveOrder(index, delta) {
+    const list = this._restartableOrdered().map((d) => d.device_id);
+    const j = index + delta;
+    if (j < 0 || j >= list.length) return;
+    const tmp = list[index];
+    list[index] = list[j];
+    list[j] = tmp;
+    this._orderDraft = list;
+    this._render();
+  }
+
+  async _saveOrder() {
+    const list = this._restartableOrdered().map((d) => d.device_id);
+    this._orderSaving = true;
+    this._render();
+    try {
+      await this._saveSettings({ restart_order: list });
+      this._orderDraft = null;
+      this._scheduleMsg = "Restart order saved";
+    } catch (err) {
+      this._error = err.message || String(err);
+    } finally {
+      this._orderSaving = false;
+      this._render();
+    }
+  }
+
+  async _resetOrder() {
+    this._orderDraft = [];
+    this._orderSaving = true;
+    this._render();
+    try {
+      await this._saveSettings({ restart_order: [] });
+      this._orderDraft = null;
+      this._scheduleMsg = "Restart order reset to role default";
+    } catch (err) {
+      this._error = err.message || String(err);
+    } finally {
+      this._orderSaving = false;
+      this._render();
+    }
+  }
+
+  _renderOrderEditor() {
+    const list = this._restartableOrdered();
+    if (!list.length) {
+      return `<div class="order-card"><div class="loading">No restartable devices yet.</div></div>`;
+    }
+    const usingCustom =
+      (this._orderDraft && this._orderDraft.length) ||
+      (this._settings &&
+        this._settings.restart_order &&
+        this._settings.restart_order.length);
+    const rows = list
+      .map(
+        (d, i) => `
+        <div class="order-row">
+          <span class="order-idx">${i + 1}</span>
+          <span class="order-name">${this._escape(d.name)}
+            <span class="order-role">${this._escape(d.role_label || d.role || "")}</span>
+          </span>
+          <span class="order-btns">
+            <button type="button" class="order-move" data-idx="${i}" data-delta="-1" ${i === 0 ? "disabled" : ""} title="Move up">↑</button>
+            <button type="button" class="order-move" data-idx="${i}" data-delta="1" ${i === list.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+          </span>
+        </div>`
+      )
+      .join("");
+    return `
+      <div class="order-card">
+        <div class="schedule-header">
+          <div>
+            <div class="schedule-title">Restart order</div>
+            <div class="schedule-sub">
+              ${
+                usingCustom
+                  ? "Custom order is active for Restart all / schedule / dry-run."
+                  : "Using default role order (Gateway → Switch → Access Point). Move devices to customize."
+              }
+            </div>
+          </div>
+        </div>
+        <div class="order-list">${rows}</div>
+        <div class="schedule-actions">
+          <button class="primary" id="order-save" ${this._orderSaving ? "disabled" : ""}>
+            ${this._orderSaving ? "Saving…" : "Save order"}
+          </button>
+          <button class="role-btn" id="order-reset" ${this._orderSaving ? "disabled" : ""}>Reset to role default</button>
+        </div>
+      </div>`;
   }
 
   async _bootstrap() {
@@ -635,6 +767,16 @@ class UnifiMgmtPanel extends HTMLElement {
         .progress-bar { height:8px; border-radius:999px; background: rgba(142,142,147,0.25); overflow:hidden; }
         .progress-fill { height:100%; background: var(--primary-color); transition: width 0.3s ease; }
         .progress-meta { margin-top:8px; font-size:0.8rem; color: var(--secondary-text-color); }
+        .order-card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); margin-bottom:16px; display:flex; flex-direction:column; gap:12px; }
+        .order-list { display:flex; flex-direction:column; gap:6px; }
+        .order-row { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:8px; background: rgba(142,142,147,0.08); }
+        .order-idx { width:1.5rem; text-align:right; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+        .order-name { flex:1; font-weight:500; }
+        .order-role { margin-left:8px; font-weight:400; font-size:0.8rem; color: var(--secondary-text-color); }
+        .order-btns { display:flex; gap:4px; }
+        .order-move { width:2rem; height:2rem; border:1px solid var(--divider-color); border-radius:6px; background:transparent; color: var(--primary-text-color); cursor:pointer; }
+        .order-move:hover:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+        .order-move:disabled { opacity:0.35; cursor:not-allowed; }
         .card.restarting { outline: 2px solid var(--primary-color); }
         .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
         .card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); display:flex; flex-direction:column; gap:10px; }
@@ -689,6 +831,7 @@ class UnifiMgmtPanel extends HTMLElement {
       </div>
 
       ${this._renderSchedule()}
+      ${this._renderOrderEditor()}
 
       <div class="toolbar">
         <input type="search" placeholder="Filter by name, model, IP, role or site…" value="${this._escape(this._filter)}" id="filter" />
@@ -754,7 +897,7 @@ class UnifiMgmtPanel extends HTMLElement {
           : ""
       }
 
-      <div class="order-hint">Ordered sequence: Gateway → Switch → Access Point. ${delayDev}s between devices, ${delayRole}s between tiers.</div>
+      <div class="order-hint">${(this._settings && this._settings.restart_order && this._settings.restart_order.length) ? "Custom restart order active." : "Default sequence: Gateway → Switch → Access Point."} ${delayDev}s between devices, ${delayRole}s when role changes.</div>
 
       ${
         this._loading
@@ -834,6 +977,17 @@ class UnifiMgmtPanel extends HTMLElement {
     if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
     const restartAllEl = this.shadowRoot.getElementById("restart-all");
     if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
+    const orderSave = this.shadowRoot.getElementById("order-save");
+    if (orderSave) orderSave.addEventListener("click", () => this._saveOrder());
+    const orderReset = this.shadowRoot.getElementById("order-reset");
+    if (orderReset) orderReset.addEventListener("click", () => this._resetOrder());
+    this.shadowRoot.querySelectorAll("button.order-move").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-idx"));
+        const delta = Number(btn.getAttribute("data-delta"));
+        this._moveOrder(idx, delta);
+      });
+    });
     const dryRunEl = this.shadowRoot.getElementById("dry-run");
     if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
     this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
