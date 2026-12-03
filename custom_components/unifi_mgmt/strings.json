@@ -1,0 +1,15 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "UniFi Mgmt",
+        "description": "Adds a sidebar dashboard that lists every UniFi Network device from the official UniFi integration and lets you restart them manually.\n\nThe official UniFi Network integration must already be set up."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only one UniFi Mgmt instance is allowed.",
+      "no_unifi": "The official UniFi Network integration is not set up. Add it under Settings → Devices & services first."
+    }
+  },
+  "title": "UniFi Mgmt"
+}

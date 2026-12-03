@@ -1,0 +1,4 @@
+# Newest Home Assistant (unpinned harness)
+pytest-homeassistant-custom-component
+ruff==0.14.0
+pytest-cov
