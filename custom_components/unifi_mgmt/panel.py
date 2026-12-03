@@ -32,6 +32,9 @@ from .const import (
     WS_RESTART_DEVICE,
     WS_SET_SCHEDULE,
     WS_SET_SETTINGS,
+    WS_RESTART_PROGRESS,
+    EVENT_RESTART_PROGRESS,
+    EVENT_RESTART_FINISHED,
 )
 from .history import async_get_history_manager
 from .roles import classify_device, role_label
@@ -65,6 +68,7 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_get_settings)
     websocket_api.async_register_command(hass, websocket_set_settings)
     websocket_api.async_register_command(hass, websocket_dry_run)
+    websocket_api.async_register_command(hass, websocket_restart_progress)
     hass.data[_API_REGISTERED] = True
 
 
@@ -348,7 +352,7 @@ async def async_ordered_restart(
 ) -> dict[str, Any]:
     """Restart UniFi devices in order: gateway → switch → AP.
 
-    role_filter limits to a single role. Returns a summary.
+    Publishes live progress to hass.data and fires events for the panel.
     """
     settings = await async_get_settings_manager(hass)
     delay_devices = settings.delay_between_devices
@@ -364,24 +368,60 @@ async def async_ordered_restart(
         by_role.setdefault(d["role"], []).append(d)
 
     order = (role_filter,) if role_filter else RESTART_ORDER
+    plan: list[dict[str, Any]] = []
+    for role in order:
+        for device in by_role.get(role) or []:
+            plan.append(device)
+
+    total = len(plan)
     results: list[dict[str, Any]] = []
+
+    def _set_progress(**kwargs: Any) -> None:
+        progress = {
+            "running": True,
+            "role_filter": role_filter,
+            "total": total,
+            "index": 0,
+            "current_name": None,
+            "current_role": None,
+            "current_device_id": None,
+            "phase": "starting",
+            "completed": [],
+            "failed": [],
+            **kwargs,
+        }
+        hass.data.setdefault(DOMAIN, {})["restart_progress"] = progress
+        hass.bus.async_fire(EVENT_RESTART_PROGRESS, progress)
+
+    _set_progress(phase="starting", index=0)
 
     if notify:
         persistent_notification.async_create(
             hass,
             "Ordered UniFi restart started"
             + (f" (role: {role_filter})" if role_filter else "")
-            + ".",
+            + f" — {total} device(s).",
             title="UniFi Mgmt",
             notification_id=f"{DOMAIN}_restart_all",
         )
 
+    step = 0
     for idx, role in enumerate(order):
         group = by_role.get(role) or []
         if not group:
             continue
         for i, device in enumerate(group):
+            step += 1
             entity_id = device["restart_entity_id"]
+            _set_progress(
+                phase="restarting",
+                index=step,
+                current_name=device["name"],
+                current_role=role,
+                current_device_id=device["device_id"],
+                completed=[r for r in results if r["status"] == "restart_requested"],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
             try:
                 await _press_restart(hass, entity_id)
                 results.append(
@@ -393,7 +433,9 @@ async def async_ordered_restart(
                     }
                 )
                 _LOGGER.info(
-                    "Ordered restart: %s (%s) → %s",
+                    "Ordered restart (%s/%s): %s (%s) → %s",
+                    step,
+                    total,
                     device["name"],
                     role,
                     entity_id,
@@ -411,10 +453,36 @@ async def async_ordered_restart(
                         "error": str(err),
                     }
                 )
-            if i < len(group) - 1:
+            _set_progress(
+                phase="restarting",
+                index=step,
+                current_name=device["name"],
+                current_role=role,
+                current_device_id=device["device_id"],
+                completed=[r for r in results if r["status"] == "restart_requested"],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
+            if i < len(group) - 1 and delay_devices:
+                _set_progress(
+                    phase="waiting_device",
+                    index=step,
+                    current_name=device["name"],
+                    current_role=role,
+                    wait_seconds=delay_devices,
+                    completed=[r for r in results if r["status"] == "restart_requested"],
+                    failed=[r for r in results if r["status"] == "failed"],
+                )
                 await asyncio.sleep(delay_devices)
         remaining = any(by_role.get(r) for r in order[idx + 1 :])
-        if remaining:
+        if remaining and delay_roles:
+            _set_progress(
+                phase="waiting_tier",
+                index=step,
+                current_role=role,
+                wait_seconds=delay_roles,
+                completed=[r for r in results if r["status"] == "restart_requested"],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
             await asyncio.sleep(delay_roles)
 
     try:
@@ -438,6 +506,22 @@ async def async_ordered_restart(
         await hist.async_add(summary)
     except Exception:  # noqa: BLE001
         _LOGGER.debug("Could not record restart history", exc_info=True)
+
+    final_progress = {
+        "running": False,
+        "role_filter": role_filter,
+        "total": total,
+        "index": total,
+        "phase": "done",
+        "current_name": None,
+        "current_role": None,
+        "completed": [r for r in results if r["status"] == "restart_requested"],
+        "failed": [r for r in results if r["status"] == "failed"],
+        "summary": summary,
+    }
+    hass.data.setdefault(DOMAIN, {})["restart_progress"] = final_progress
+    hass.bus.async_fire(EVENT_RESTART_PROGRESS, final_progress)
+    hass.bus.async_fire(EVENT_RESTART_FINISHED, summary)
 
     if notify:
         msg = f"Ordered restart finished: {restarted} requested"
@@ -777,6 +861,25 @@ async def websocket_dry_run(
             "delay_between_roles": settings.delay_between_roles,
         },
     )
+
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_RESTART_PROGRESS})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_restart_progress(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return current ordered-restart progress, if any."""
+    progress = hass.data.get(DOMAIN, {}).get("restart_progress") or {
+        "running": False,
+        "phase": "idle",
+        "total": 0,
+        "index": 0,
+    }
+    connection.send_result(msg["id"], {"progress": progress})
 
 
 async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> None:

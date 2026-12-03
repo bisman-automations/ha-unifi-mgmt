@@ -23,6 +23,9 @@ class UnifiMgmtPanel extends HTMLElement {
     this._fromCache = false;
     this._debug = null;
     this._dryRun = null;
+    this._progress = null;
+    this._progressTimer = null;
+    this._progressUnsub = null;
   }
 
   set hass(hass) {
@@ -82,6 +85,78 @@ class UnifiMgmtPanel extends HTMLElement {
     }
   }
 
+  
+  async _pollProgress() {
+    try {
+      const result = await this._ws("unifi_mgmt/panel/restart_progress", {}, 5000);
+      this._progress = result.progress || null;
+      if (this._progress && this._progress.running) {
+        this._restartAllRunning = true;
+      }
+      this._render();
+      if (this._progress && this._progress.running) {
+        this._progressTimer = setTimeout(() => this._pollProgress(), 1000);
+      } else {
+        this._progressTimer = null;
+      }
+    } catch (_) {
+      if (this._restartAllRunning) {
+        this._progressTimer = setTimeout(() => this._pollProgress(), 2000);
+      }
+    }
+  }
+
+  _startProgressWatch() {
+    if (this._progressTimer) clearTimeout(this._progressTimer);
+    this._pollProgress();
+    if (this._hass && !this._progressUnsub) {
+      try {
+        this._progressUnsub = this._hass.connection.subscribeEvents(
+          (event) => {
+            this._progress = event.data || null;
+            if (this._progress && this._progress.running) {
+              this._restartAllRunning = true;
+            }
+            if (this._progress && this._progress.phase === "done") {
+              this._restartAllRunning = false;
+            }
+            this._render();
+          },
+          "unifi_mgmt_restart_progress"
+        );
+      } catch (_) {}
+    }
+  }
+
+  _stopProgressWatch() {
+    if (this._progressTimer) {
+      clearTimeout(this._progressTimer);
+      this._progressTimer = null;
+    }
+  }
+
+  _progressLabel() {
+    const p = this._progress;
+    if (!p || !p.running) return null;
+    const idx = p.index || 0;
+    const total = p.total || 0;
+    const name = p.current_name || "";
+    const role = p.current_role || "";
+    if (p.phase === "waiting_tier") {
+      return `Waiting ${p.wait_seconds || "…"}s before next tier… (${idx}/${total})`;
+    }
+    if (p.phase === "waiting_device") {
+      return `Waiting ${p.wait_seconds || "…"}s before next device… (${idx}/${total})`;
+    }
+    if (p.phase === "restarting" && name) {
+      return `Restarting ${name}${role ? ` (${role})` : ""} — ${idx}/${total}`;
+    }
+    if (p.phase === "starting") {
+      return `Starting ordered restart… 0/${total}`;
+    }
+    return `Ordered restart in progress… ${idx}/${total}`;
+  }
+
   async _bootstrap() {
     await Promise.all([
       this._loadDevices(),
@@ -89,6 +164,15 @@ class UnifiMgmtPanel extends HTMLElement {
       this._loadSettings(),
       this._loadHistory(),
     ]);
+    try {
+      const result = await this._ws("unifi_mgmt/panel/restart_progress", {}, 5000);
+      this._progress = result.progress || null;
+      if (this._progress && this._progress.running) {
+        this._restartAllRunning = true;
+        this._startProgressWatch();
+      }
+      this._render();
+    } catch (_) {}
   }
 
   async _loadDevices(force = false) {
@@ -202,21 +286,42 @@ class UnifiMgmtPanel extends HTMLElement {
     this._restartAllRunning = true;
     this._error = null;
     this._scheduleMsg = null;
+    this._progress = { running: true, phase: "starting", index: 0, total: 0 };
     this._render();
+    this._startProgressWatch();
     try {
       const payload = { notify: true };
       if (role) payload.role = role;
-      const result = await this._ws("unifi_mgmt/panel/restart_all", payload, 120000);
+      // Long timeout: many devices + inter-tier delays
+      const result = await this._ws("unifi_mgmt/panel/restart_all", payload, 600000);
       this._scheduleMsg =
         `Ordered restart finished: ${result.restarted || 0} requested` +
         (result.failed ? `, ${result.failed} failed` : "");
+      this._progress = {
+        running: false,
+        phase: "done",
+        index: result.restarted || 0,
+        total: (result.restarted || 0) + (result.failed || 0),
+        completed: (result.results || []).filter((r) => r.status === "restart_requested"),
+        failed: (result.results || []).filter((r) => r.status === "failed"),
+      };
       await this._loadHistory();
       setTimeout(() => this._loadDevices(true), 2000);
       this._loadSchedule();
     } catch (err) {
+      // Timeout does not mean backend stopped — keep watching progress
+      if (String(err.message || err).toLowerCase().includes("timeout")) {
+        this._scheduleMsg = "Still running on the server… watching progress.";
+        this._startProgressWatch();
+        return;
+      }
       this._error = err.message || String(err);
     } finally {
-      this._restartAllRunning = false;
+      // Only clear running if progress says done or error without timeout
+      if (!this._progress || !this._progress.running) {
+        this._restartAllRunning = false;
+        this._stopProgressWatch();
+      }
       this._render();
     }
   }
@@ -525,6 +630,12 @@ class UnifiMgmtPanel extends HTMLElement {
         button:disabled { opacity:0.5; cursor:not-allowed; }
         .role-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
         .order-hint { font-size:0.8rem; color: var(--secondary-text-color); margin-bottom:12px; }
+        .progress-card { background: var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+        .progress-title { font-weight:600; margin-bottom:8px; }
+        .progress-bar { height:8px; border-radius:999px; background: rgba(142,142,147,0.25); overflow:hidden; }
+        .progress-fill { height:100%; background: var(--primary-color); transition: width 0.3s ease; }
+        .progress-meta { margin-top:8px; font-size:0.8rem; color: var(--secondary-text-color); }
+        .card.restarting { outline: 2px solid var(--primary-color); }
         .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
         .card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); display:flex; flex-direction:column; gap:10px; }
         .card-header { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
@@ -602,6 +713,47 @@ class UnifiMgmtPanel extends HTMLElement {
         <button class="role-btn" id="dry-run">Dry-run</button>
       </div>
 
+      
+      ${
+        this._progress && (this._progress.running || this._progress.phase === "done")
+          ? `<div class="progress-card">
+              <div class="progress-title">${this._escape(
+                this._progress.running
+                  ? this._progressLabel() || "Ordered restart in progress…"
+                  : `Finished: ${(this._progress.completed || []).length} requested` +
+                    ((this._progress.failed || []).length
+                      ? `, ${this._progress.failed.length} failed`
+                      : "")
+              )}</div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width:${
+                  this._progress.total
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (100 * (this._progress.index || 0)) /
+                            (this._progress.total || 1)
+                        )
+                      )
+                    : this._progress.running
+                    ? 5
+                    : 100
+                }%"></div>
+              </div>
+              <div class="progress-meta">
+                ${this._progress.total ? `${this._progress.index || 0} / ${this._progress.total}` : ""}
+                ${
+                  (this._progress.completed || []).length
+                    ? ` · done: ${(this._progress.completed || [])
+                        .map((c) => this._escape(c.name || c))
+                        .join(", ")}`
+                    : ""
+                }
+              </div>
+            </div>`
+          : ""
+      }
+
       <div class="order-hint">Ordered sequence: Gateway → Switch → Access Point. ${delayDev}s between devices, ${delayRole}s between tiers.</div>
 
       ${
@@ -624,7 +776,7 @@ class UnifiMgmtPanel extends HTMLElement {
           : `<div class="grid">${devices
               .map(
                 (d) => `
-            <div class="card">
+            <div class="card ${this._progress && this._progress.running && this._progress.current_device_id === d.device_id ? "restarting" : ""}">
               <div class="card-header">
                 <div>
                   <div class="name">${this._escape(d.name)}</div>

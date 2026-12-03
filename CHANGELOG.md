@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.6] - 2026-12-03
+
+### Added
+
+- Live ordered-restart **progress**: current device, role, step index, and
+  phase (restarting / waiting between devices / waiting between tiers).
+- Progress bar on the panel with completed device names.
+- Highlight the device card currently being restarted.
+- `unifi_mgmt_restart_progress` and `unifi_mgmt_restart_finished` events.
+- Progress survives panel reload (resume watching if a run is in progress).
+- Longer client timeout (10 minutes) so large ordered runs are not cut off.
+
+### Fixed
+
+- After Restart all, the UI no longer looks “stuck” with only the gateway
+  restarted — you can see the queue move through switches and APs, including
+  inter-tier waits.
+
 ## [0.0.5] - 2026-12-03
 
 ### Added
@@ -76,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[0.0.6]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.2...v0.0.3
