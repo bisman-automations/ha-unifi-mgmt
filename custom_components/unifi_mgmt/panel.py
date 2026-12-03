@@ -73,6 +73,7 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_restart_progress)
     websocket_api.async_register_command(hass, websocket_cancel_restart)
     websocket_api.async_register_command(hass, websocket_export_devices)
+    websocket_api.async_register_command(hass, websocket_install_update)
     hass.data[_API_REGISTERED] = True
 
 
@@ -405,6 +406,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
             "ip": None,
             "clients": None,
             "update_available": False,
+            "update_entity_id": None,
         }
         site = None
         for entity in ents:
@@ -417,8 +419,10 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
 
             if entity.domain == "device_tracker":
                 status["online"] = state.state == "home"
-            if entity.domain == "update" and state.state == "on":
-                status["update_available"] = True
+            if entity.domain == "update":
+                status["update_entity_id"] = entity.entity_id
+                if state.state == "on":
+                    status["update_available"] = True
                 inst = attrs.get("installed_version")
                 if inst and not status["firmware"]:
                     status["firmware"] = str(inst)
@@ -501,6 +505,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "ip": ip,
                 "clients": status["clients"],
                 "update_available": bool(status.get("update_available")),
+                "update_entity_id": status.get("update_entity_id"),
                 "identifiers": [
                     f"{domain}:{value}" for domain, value in device.identifiers
                 ],
@@ -1340,6 +1345,49 @@ async def websocket_export_devices(
             ]
         )
     connection.send_result(msg["id"], {"csv": buf.getvalue(), "count": len(devices)})
+
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/panel/install_update",
+        vol.Required("device_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_install_update(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Install firmware update for a UniFi device if an update entity exists."""
+    device_id = msg["device_id"]
+    devices = _build_device_list(hass)
+    match = next((d for d in devices if d["device_id"] == device_id), None)
+    if match is None:
+        connection.send_error(msg["id"], "not_found", "Device not found")
+        return
+    entity_id = match.get("update_entity_id")
+    if not entity_id:
+        connection.send_error(
+            msg["id"], "no_update", "No update entity for this device"
+        )
+        return
+    try:
+        await hass.services.async_call(
+            "update",
+            "install",
+            {"entity_id": entity_id},
+            blocking=False,
+        )
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "update_failed", str(err))
+        return
+    connection.send_result(
+        msg["id"],
+        {"device_id": device_id, "entity_id": entity_id, "status": "install_requested"},
+    )
 
 
 async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> None:

@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.10] - 2026-12-03
+
+### Added
+
+- Dry-run shows RESTART / SKIP offline / EXCLUDED / NO BUTTON per device.
+- **Export CSV** button on the panel.
+- **Install update** on cards when an update entity is available.
+- `unifi_mgmt.cancel_restart` service; cancel still available from progress UI.
+- Unit tests for roles, virtual filter, and custom restart plan order.
+- Excluded devices greyed out in the restart-order list.
+- README: Network-only scope (Protect/Access out of scope).
+
+### Fixed
+
+- Device list build performance (0.0.9) remains in effect for large UniFi sites.
+
 ## [0.0.9] - 2026-12-03
 
 ### Added
@@ -138,6 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[0.0.10]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.6...v0.0.7

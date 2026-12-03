@@ -31,6 +31,8 @@ It only reads the devices already registered by the UniFi integration
 and presses the existing **Restart UniFi device** button entities when
 you ask it to.
 
+**Scope:** UniFi **Network** hardware only (gateways, switches, APs). UniFi Protect / Access devices are out of scope for this integration.
+
 ## Features
 
 * **Sidebar panel** — admin-only **UniFi Mgmt** entry in the sidebar.
@@ -46,6 +48,9 @@ you ask it to.
 * **Gateway offline alert** — optional persistent notification.
 * **Services** — `unifi_mgmt.restart_device`, `unifi_mgmt.restart_all`.
 * **Diagnostics** — downloadable summary for support.
+* **Export CSV** — inventory download from the panel.
+* **Firmware update** — install when core UniFi exposes an update entity.
+* **Cancel ordered restart** — stop after the current device.
 
 ## Requirements
 

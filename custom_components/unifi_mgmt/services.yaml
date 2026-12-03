@@ -41,3 +41,8 @@ restart_all:
       default: true
       selector:
         boolean:
+
+cancel_restart:
+  name: Cancel ordered restart
+  description: >
+    Request that the in-progress ordered restart stop after the current device.

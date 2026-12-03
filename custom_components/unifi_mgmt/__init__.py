@@ -19,6 +19,7 @@ from .const import (
     ATTR_ROLE,
     DOMAIN,
     RESTART_ORDER,
+    SERVICE_CANCEL_RESTART,
     SERVICE_RESTART_ALL,
     SERVICE_RESTART_DEVICE,
 )
@@ -106,6 +107,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         SERVICE_RESTART_ALL,
         handle_restart_all,
         schema=SERVICE_RESTART_ALL_SCHEMA,
+    )
+
+    async def handle_cancel_restart(call: ServiceCall) -> None:
+        domain_data = hass.data.setdefault(DOMAIN, {})
+        if not domain_data.get("restart_all_running"):
+            return
+        domain_data["cancel_restart"] = True
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CANCEL_RESTART,
+        handle_cancel_restart,
     )
     return True
 

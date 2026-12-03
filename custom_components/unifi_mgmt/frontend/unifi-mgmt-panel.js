@@ -306,10 +306,10 @@ class UnifiMgmtPanel extends HTMLElement {
     const rows = list
       .map(
         (d, i) => `
-        <div class="order-row" draggable="true" data-drag-idx="${i}">
+        <div class="order-row ${(this._settings && (this._settings.excluded_device_ids || []).includes(d.device_id)) ? "excluded" : ""}" draggable="true" data-drag-idx="${i}">
           <span class="order-idx">${i + 1}</span>
           <span class="order-name">${this._escape(d.name)}
-            <span class="order-role">${this._escape(d.role_label || d.role || "")}</span>
+            <span class="order-role">${this._escape(d.role_label || d.role || "")}${(this._settings && (this._settings.excluded_device_ids || []).includes(d.device_id)) ? " · excluded" : ""}</span>
           </span>
           <span class="order-btns">
             <button type="button" class="order-move" data-idx="${i}" data-delta="-1" ${i === 0 ? "disabled" : ""} title="Move up">↑</button>
@@ -567,16 +567,59 @@ class UnifiMgmtPanel extends HTMLElement {
     }
   }
 
+    async _exportCsv() {
+    try {
+      const result = await this._ws("unifi_mgmt/panel/export", {}, 15000);
+      const csv = result.csv || "";
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "unifi-mgmt-devices.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+      this._scheduleMsg = `Exported ${result.count || 0} devices`;
+      this._render();
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._render();
+    }
+  }
+
+  async _installUpdate(deviceId) {
+    try {
+      await this._ws("unifi_mgmt/panel/install_update", { device_id: deviceId });
+      this._scheduleMsg = "Firmware update requested";
+      this._render();
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._render();
+    }
+  }
+
   async _dryRunPlan(role = null) {
     try {
       const payload = role ? { role } : {};
       const result = await this._ws("unifi_mgmt/panel/dry_run", payload);
       this._dryRun = result;
       const lines = (result.plan || [])
-        .map((p, i) => `${i + 1}. [${p.role}] ${p.name}`)
+        .map((p, i) => {
+          const tag =
+            p.status === "will_restart"
+              ? "RESTART"
+              : p.status === "skipped_offline"
+              ? "SKIP offline"
+              : p.status === "excluded"
+              ? "EXCLUDED"
+              : p.status === "no_button"
+              ? "NO BUTTON"
+              : p.status || "?";
+          return `${i + 1}. [${tag}] [${p.role || "?"}] ${p.name}`;
+        })
         .join("\n");
       window.alert(
-        `Dry-run: ${result.count || 0} device(s)\n` +
+        `Dry-run (${result.will_restart ?? "?"} will restart / ${result.count || 0} in plan)\n` +
+          `Mode: ${result.restart_mode || "auto"} · Skip offline: ${result.skip_offline}\n` +
           `Delays: ${result.delay_between_devices}s / ${result.delay_between_roles}s\n\n` +
           (lines || "(none)")
       );
@@ -585,6 +628,7 @@ class UnifiMgmtPanel extends HTMLElement {
       this._render();
     }
   }
+
 
   async _saveSettings(partial) {
     if (!this._hass) return;
@@ -903,6 +947,7 @@ class UnifiMgmtPanel extends HTMLElement {
         .order-move:hover:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
         .order-move:disabled { opacity:0.35; cursor:not-allowed; }
         .order-row[draggable="true"] { cursor: grab; }
+        .order-row.excluded { opacity: 0.45; }
         .site-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
         .chip { padding:4px 10px; border-radius:999px; border:1px solid var(--divider-color); background:transparent; color: var(--primary-text-color); cursor:pointer; font-size:0.8rem; }
         .chip.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
@@ -981,6 +1026,7 @@ class UnifiMgmtPanel extends HTMLElement {
         <button class="toggle ${this._updateOnly ? "active" : ""}" id="update-only">Updates</button>
         <button class="toggle ${this._compact ? "active" : ""}" id="compact">Compact</button>
         <button class="refresh" id="refresh">Refresh</button>
+        <button class="role-btn" id="export-csv">Export CSV</button>
       </div>
       ${
         this._siteList().length
@@ -1115,6 +1161,7 @@ class UnifiMgmtPanel extends HTMLElement {
                   }" />s
                 </label>
                 ${d.can_hard_restart ? `<span class="badge update">Hard available</span>` : ""}
+                ${d.update_available && d.update_entity_id ? `<button class="role-btn" data-update="${this._escape(d.device_id)}">Install update</button>` : ""}
               </div>
             </div>`
               )
@@ -1198,6 +1245,16 @@ class UnifiMgmtPanel extends HTMLElement {
     });
     const dryRunEl = this.shadowRoot.getElementById("dry-run");
     if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
+    const exportEl = this.shadowRoot.getElementById("export-csv");
+    if (exportEl) exportEl.addEventListener("click", () => this._exportCsv());
+    this.shadowRoot.querySelectorAll("button[data-update]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-update");
+        if (id && window.confirm("Install firmware update for this device?")) {
+          this._installUpdate(id);
+        }
+      });
+    });
     this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
       btn.addEventListener("click", () => this._restartAll(btn.getAttribute("data-role")));
     });
