@@ -343,12 +343,32 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   async _bootstrap() {
-    await Promise.all([
+    // Cache-first paint
+    this._hydrateFromLocalCache();
+    if (!this._schedule) {
+      this._schedule = {
+        enabled: false,
+        frequency: "off",
+        weekday: 6,
+        day_of_month: 1,
+        month: 1,
+        hour: 3,
+        minute: 0,
+        last_run: null,
+        next_run: null,
+      };
+    }
+    this._loading = !this._devices.length;
+    this._render();
+    // Parallel loads — each has its own timeout; never block the panel
+    await Promise.allSettled([
       this._loadDevices(),
       this._loadSchedule(),
       this._loadSettings(),
       this._loadHistory(),
     ]);
+    this._loading = false;
+    this._render();
     try {
       const result = await this._ws("unifi_mgmt/panel/restart_progress", {}, 5000);
       this._progress = result.progress || null;
@@ -362,12 +382,20 @@ class UnifiMgmtPanel extends HTMLElement {
 
   async _loadDevices(force = false) {
     if (!this._hass) return;
+    // Show local cache immediately so UI is never blank/hanging
+    if (!this._devices.length) {
+      this._hydrateFromLocalCache();
+    }
     if (!this._devices.length) this._loading = true;
     else this._refreshing = true;
     this._error = null;
     this._render();
     try {
-      const result = await this._ws("unifi_mgmt/panel/devices", { force });
+      const result = await this._ws(
+        "unifi_mgmt/panel/devices",
+        { force: !!force },
+        20000
+      );
       this._devices = result.devices || [];
       this._fromCache = !!result.cached;
       this._cacheInfo = {
@@ -376,7 +404,9 @@ class UnifiMgmtPanel extends HTMLElement {
         stale: result.stale,
       };
       this._debug = result.debug || null;
-      this._persistLocalCache(this._devices);
+      if (this._devices.length) {
+        this._persistLocalCache(this._devices);
+      }
       this._loading = false;
       this._refreshing = false;
       this._render();
@@ -384,33 +414,42 @@ class UnifiMgmtPanel extends HTMLElement {
       this._loading = false;
       this._refreshing = false;
       if (!this._devices.length) {
-        this._error = err.message || String(err);
+        this._hydrateFromLocalCache();
+      }
+      if (!this._devices.length) {
+        this._error =
+          (err && err.message) ||
+          String(err) ||
+          "Could not load UniFi devices (websocket timeout or integration not ready).";
       } else {
-        this._scheduleMsg = `Refresh failed: ${err.message || err}`;
+        this._fromCache = true;
+        this._scheduleMsg = `Using cached devices — refresh failed: ${
+          (err && err.message) || err
+        }`;
       }
       this._render();
     }
   }
 
   async _loadSchedule() {
+    const fallback = {
+      enabled: false,
+      frequency: "off",
+      weekday: 6,
+      day_of_month: 1,
+      month: 1,
+      hour: 3,
+      minute: 0,
+      last_run: null,
+      next_run: null,
+    };
     try {
-      const result = await this._ws("unifi_mgmt/panel/schedule");
-      this._schedule = result.schedule || null;
-      this._render();
+      const result = await this._ws("unifi_mgmt/panel/schedule", {}, 8000);
+      this._schedule = result.schedule || fallback;
     } catch (err) {
-      this._schedule = this._schedule || {
-        enabled: false,
-        frequency: "off",
-        weekday: 6,
-        day_of_month: 1,
-        month: 1,
-        hour: 3,
-        minute: 0,
-        last_run: null,
-        next_run: null,
-      };
-      this._render();
+      this._schedule = this._schedule || fallback;
     }
+    this._render();
   }
 
   async _loadSettings() {
@@ -994,6 +1033,9 @@ class UnifiMgmtPanel extends HTMLElement {
                     : 100
                 }%"></div>
               </div>
+              <div class="progress-actions" style="margin:8px 0">
+                ${this._progress.running ? `<button class="role-btn" id="cancel-restart">Cancel after current</button>` : ""}
+              </div>
               <div class="progress-meta">
                 ${this._progress.total ? `${this._progress.index || 0} / ${this._progress.total}` : ""}
                 ${
@@ -1132,6 +1174,17 @@ class UnifiMgmtPanel extends HTMLElement {
     if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
     const restartAllEl = this.shadowRoot.getElementById("restart-all");
     if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
+    const cancelEl = this.shadowRoot.getElementById("cancel-restart");
+    if (cancelEl) cancelEl.addEventListener("click", async () => {
+      try {
+        await this._ws("unifi_mgmt/panel/cancel_restart", {}, 5000);
+        this._scheduleMsg = "Cancel requested — will stop after the current device.";
+        this._render();
+      } catch (err) {
+        this._error = err.message || String(err);
+        this._render();
+      }
+    });
     const orderSave = this.shadowRoot.getElementById("order-save");
     if (orderSave) orderSave.addEventListener("click", () => this._saveOrder());
     const orderReset = this.shadowRoot.getElementById("order-reset");

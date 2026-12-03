@@ -33,6 +33,8 @@ from .const import (
     WS_SET_SCHEDULE,
     WS_SET_SETTINGS,
     WS_RESTART_PROGRESS,
+    WS_EXPORT_DEVICES,
+    WS_CANCEL_RESTART,
     EVENT_RESTART_PROGRESS,
     EVENT_RESTART_FINISHED,
 )
@@ -69,6 +71,8 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_set_settings)
     websocket_api.async_register_command(hass, websocket_dry_run)
     websocket_api.async_register_command(hass, websocket_restart_progress)
+    websocket_api.async_register_command(hass, websocket_cancel_restart)
+    websocket_api.async_register_command(hass, websocket_export_devices)
     hass.data[_API_REGISTERED] = True
 
 
@@ -319,58 +323,120 @@ def _apply_last_restarted(
 
 @callback
 def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Return every UniFi Network device for the dashboard."""
+    """Return UniFi Network hardware devices for the dashboard.
+
+    Optimized to skip client/virtual devices early before expensive
+    per-entity scans (avoids websocket timeouts on large UniFi installs).
+    """
     device_reg = dr.async_get(hass)
     entity_reg = er.async_get(hass)
     unifi_entry_ids = _unifi_config_entry_ids(hass)
+    if not unifi_entry_ids:
+        return []
+
+    hide_virtual = True
+    settings_obj = hass.data.get(DOMAIN, {}).get("settings")
+    if settings_obj is not None:
+        with contextlib.suppress(Exception):
+            hide_virtual = bool(settings_obj.hide_virtual)
+
+    # Pre-index entities by device_id once (major speedup)
+    entities_by_device: dict[str, list[er.RegistryEntry]] = {}
+    for entry in entity_reg.entities.values():
+        if entry.device_id and not entry.disabled:
+            entities_by_device.setdefault(entry.device_id, []).append(entry)
 
     devices: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     for device in device_reg.devices.values():
+        if device.disabled or device.id in seen:
+            continue
         if not device.config_entries & unifi_entry_ids:
             continue
-        if device.id in seen:
-            continue
-        if device.disabled:
+
+        virtual = _is_virtual_device(device)
+        if virtual and hide_virtual:
             continue
 
-        buttons = _find_restart_buttons(hass, device.id, entity_reg)
+        # Cheap network/hardware heuristic before entity scans
+        is_hw = _is_network_device(device)
+        ents = entities_by_device.get(device.id, [])
+
+        # Quick restart-button scan without full status
+        buttons = {"soft": None, "hard": None, "generic": None}
+        for entity in ents:
+            if entity.domain != "button":
+                continue
+            uid = (entity.unique_id or "").lower()
+            name = (entity.original_name or entity.name or "").lower()
+            blob = f"{uid} {name}"
+            if any(
+                t in blob
+                for t in (
+                    "power_cycle",
+                    "power cycle",
+                    "powercycle",
+                    "poe cycle",
+                )
+            ):
+                buttons["hard"] = entity.entity_id
+            elif "restart" in blob:
+                if "hard" in blob or "force" in blob:
+                    buttons["hard"] = buttons["hard"] or entity.entity_id
+                elif "soft" in blob:
+                    buttons["soft"] = buttons["soft"] or entity.entity_id
+                else:
+                    buttons["generic"] = buttons["generic"] or entity.entity_id
+
         restart_entity = (
-            buttons.get("soft")
-            or buttons.get("generic")
-            or buttons.get("hard")
+            buttons["soft"] or buttons["generic"] or buttons["hard"]
         )
-        virtual = _is_virtual_device(device)
-        # Keep network hardware OR anything with a UniFi restart button
-        if virtual:
-            # Still track unless hide is applied by caller/filter below
-            pass
-        elif not _is_network_device(device) and restart_entity is None:
+        if not is_hw and restart_entity is None and not virtual:
             continue
 
         seen.add(device.id)
-        status = _device_status(hass, device.id, entity_reg)
-        role = classify_device(device)
 
-        ip = status.get("ip")
-        if not ip and device.configuration_url:
-            try:
-                from urllib.parse import urlparse
+        # Status scan only for kept devices
+        status: dict[str, Any] = {
+            "online": None,
+            "uptime": None,
+            "firmware": None,
+            "ip": None,
+            "clients": None,
+            "update_available": False,
+        }
+        site = None
+        for entity in ents:
+            state = hass.states.get(entity.entity_id)
+            if state is None:
+                continue
+            uid = (entity.unique_id or "").lower()
+            name = (entity.original_name or entity.name or "").lower()
+            attrs = state.attributes or {}
 
-                host = urlparse(device.configuration_url).hostname
-                if host and _looks_like_ip(host):
-                    ip = host
-            except Exception:  # noqa: BLE001
-                pass
-        # Device registry network connections sometimes carry MAC only; scan states
-        if not ip:
-            for entity in er.async_entries_for_device(entity_reg, device.id):
-                if entity.disabled:
-                    continue
-                st = hass.states.get(entity.entity_id)
-                if st is None:
-                    continue
+            if entity.domain == "device_tracker":
+                status["online"] = state.state == "home"
+            if entity.domain == "update" and state.state == "on":
+                status["update_available"] = True
+                inst = attrs.get("installed_version")
+                if inst and not status["firmware"]:
+                    status["firmware"] = str(inst)
+            if "uptime" in uid or "uptime" in name:
+                if state.state not in (None, "unknown", "unavailable"):
+                    status["uptime"] = state.state
+            if (
+                entity.domain in ("sensor", "binary_sensor")
+                and (
+                    "firmware" in uid
+                    or "version" in uid
+                    or "firmware" in name
+                    or "version" in name
+                )
+                and state.state not in (None, "unknown", "unavailable", "on", "off")
+            ):
+                status["firmware"] = state.state
+            if status["ip"] is None:
                 for key in (
                     "ip",
                     "ip_address",
@@ -379,14 +445,39 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                     "host",
                     "address",
                 ):
-                    val = (st.attributes or {}).get(key)
+                    val = attrs.get(key)
                     if isinstance(val, str) and _looks_like_ip(val):
-                        ip = val
+                        status["ip"] = val
                         break
-                if ip:
-                    break
+                if status["ip"] is None and (
+                    "ip" in uid or "ip address" in name
+                ):
+                    if state.state not in (None, "unknown", "unavailable") and _looks_like_ip(
+                        str(state.state)
+                    ):
+                        status["ip"] = str(state.state)
+            if "clients" in uid or (
+                "client" in name and entity.domain == "sensor"
+            ):
+                with contextlib.suppress(TypeError, ValueError):
+                    status["clients"] = int(float(state.state))
+            if site is None:
+                for key in ("site", "site_id", "site_name"):
+                    val = attrs.get(key)
+                    if isinstance(val, str) and val.strip():
+                        site = val.strip()
+                        break
 
-        site = _device_site(device, hass, entity_reg)
+        ip = status.get("ip")
+        if not ip and device.configuration_url:
+            with contextlib.suppress(Exception):
+                from urllib.parse import urlparse
+
+                host = urlparse(device.configuration_url).hostname
+                if host and _looks_like_ip(host):
+                    ip = host
+
+        role = classify_device(device)
         devices.append(
             {
                 "device_id": device.id,
@@ -397,10 +488,10 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "area_id": device.area_id,
                 "configuration_url": device.configuration_url,
                 "restart_entity_id": restart_entity,
-                "restart_soft_entity_id": buttons.get("soft") or buttons.get("generic"),
-                "restart_hard_entity_id": buttons.get("hard"),
+                "restart_soft_entity_id": buttons["soft"] or buttons["generic"],
+                "restart_hard_entity_id": buttons["hard"],
                 "can_restart": restart_entity is not None,
-                "can_hard_restart": buttons.get("hard") is not None,
+                "can_hard_restart": buttons["hard"] is not None,
                 "role": role,
                 "role_label": role_label(role),
                 "site": site,
@@ -416,17 +507,6 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
             }
         )
 
-    # Hide virtual devices when settings say so (default on)
-    hide_virtual = True
-    settings_data = hass.data.get(DOMAIN, {}).get("settings")
-    if settings_data is not None:
-        try:
-            hide_virtual = bool(settings_data.hide_virtual)
-        except Exception:  # noqa: BLE001
-            hide_virtual = True
-    if hide_virtual:
-        devices = [d for d in devices if not d.get("virtual")]
-
     role_rank = {r: i for i, r in enumerate(RESTART_ORDER)}
     devices.sort(
         key=lambda d: (
@@ -436,6 +516,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
         )
     )
     return devices
+
 
 
 async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
@@ -560,6 +641,7 @@ async def async_ordered_restart(
         hass.data.setdefault(DOMAIN, {})["restart_progress"] = progress
         hass.bus.async_fire(EVENT_RESTART_PROGRESS, progress)
 
+    hass.data.setdefault(DOMAIN, {})["cancel_restart"] = False
     _set_progress(phase="starting", index=0)
 
     if notify:
@@ -574,6 +656,19 @@ async def async_ordered_restart(
 
     step = 0
     for i, device in enumerate(plan):
+        if hass.data.get(DOMAIN, {}).get("cancel_restart"):
+            _set_progress(
+                phase="cancelled",
+                index=step,
+                running=True,
+                completed=[
+                    r
+                    for r in results
+                    if r["status"] in ("restart_requested", "skipped_offline")
+                ],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
+            break
         step += 1
         role = device.get("role") or "other"
         entity_id = device.get("restart_entity_id")
@@ -719,7 +814,7 @@ async def async_ordered_restart(
         "role_filter": role_filter,
         "total": total,
         "index": total,
-        "phase": "done",
+        "phase": ("cancelled" if hass.data.get(DOMAIN, {}).get("cancel_restart") else "done"),
         "current_name": None,
         "current_role": None,
         "completed": [r for r in results if r["status"] == "restart_requested"],
@@ -759,17 +854,18 @@ async def websocket_get_devices(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return UniFi devices; verify cache against a fresh build every time."""
+    """Return UniFi devices quickly; fall back to cache on errors/timeouts."""
     force = bool(msg.get("force"))
     cached = get_cache(hass)
+
+    def _build() -> list[dict[str, Any]]:
+        return _build_device_list(hass)
+
     try:
-        devices = _build_device_list(hass)
-        try:
-            hist = await async_get_history_manager(hass)
-            _apply_last_restarted(devices, hist.entries)
-        except Exception:  # noqa: BLE001
-            pass
+        # Build is sync/CPU-bound over registries — keep it tight
+        devices = _build()
     except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("device list build failed")
         if cached and cached.get("devices") is not None:
             connection.send_result(
                 msg["id"],
@@ -784,6 +880,14 @@ async def websocket_get_devices(
             return
         connection.send_error(msg["id"], "devices_failed", str(err))
         return
+
+    # History stamp is best-effort and must not block the response
+    try:
+        hist_mgr = hass.data.get(DOMAIN, {}).get("history")
+        if hist_mgr is not None:
+            _apply_last_restarted(devices, hist_mgr.entries)
+    except Exception:  # noqa: BLE001
+        pass
 
     record = set_cache(hass, devices)
     device_reg = dr.async_get(hass)
@@ -809,6 +913,7 @@ async def websocket_get_devices(
             },
         },
     )
+
 
 
 @websocket_api.websocket_command(
@@ -916,8 +1021,28 @@ async def websocket_get_schedule(
     msg: dict[str, Any],
 ) -> None:
     """Return the current ordered-restart schedule."""
-    mgr = await async_get_schedule_manager(hass)
-    connection.send_result(msg["id"], {"schedule": mgr.data})
+    try:
+        mgr = await async_get_schedule_manager(hass)
+        connection.send_result(msg["id"], {"schedule": mgr.data})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("schedule load failed")
+        connection.send_result(
+            msg["id"],
+            {
+                "schedule": {
+                    "enabled": False,
+                    "frequency": "off",
+                    "weekday": 6,
+                    "day_of_month": 1,
+                    "month": 1,
+                    "hour": 3,
+                    "minute": 0,
+                    "last_run": None,
+                    "next_run": None,
+                },
+                "error": str(err),
+            },
+        )
 
 
 @websocket_api.websocket_command(
@@ -968,8 +1093,12 @@ async def websocket_get_history(
     msg: dict[str, Any],
 ) -> None:
     """Return recent ordered-restart history."""
-    hist = await async_get_history_manager(hass)
-    connection.send_result(msg["id"], {"history": hist.entries})
+    try:
+        hist = await async_get_history_manager(hass)
+        connection.send_result(msg["id"], {"history": hist.entries})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("history load failed")
+        connection.send_result(msg["id"], {"history": [], "error": str(err)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_SETTINGS})
@@ -981,8 +1110,28 @@ async def websocket_get_settings(
     msg: dict[str, Any],
 ) -> None:
     """Return panel settings (delays)."""
-    mgr = await async_get_settings_manager(hass)
-    connection.send_result(msg["id"], {"settings": mgr.data})
+    try:
+        mgr = await async_get_settings_manager(hass)
+        connection.send_result(msg["id"], {"settings": mgr.data})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.exception("settings load failed")
+        connection.send_result(
+            msg["id"],
+            {
+                "settings": {
+                    "delay_between_devices": 5,
+                    "delay_between_roles": 30,
+                    "gateway_offline_notify": True,
+                    "restart_order": [],
+                    "excluded_device_ids": [],
+                    "skip_offline": True,
+                    "device_delays": {},
+                    "restart_mode": "auto",
+                    "hide_virtual": True,
+                },
+                "error": str(err),
+            },
+        )
 
 
 @websocket_api.websocket_command(
@@ -1053,23 +1202,42 @@ async def websocket_dry_run(
         role_filter=role_filter,
         custom_order=settings.restart_order,
     )
-    plan = [
-        {
-            "device_id": device["device_id"],
-            "name": device["name"],
-            "role": device.get("role"),
-            "role_label": device.get("role_label"),
-            "restart_entity_id": device["restart_entity_id"],
-        }
-        for device in raw_plan
-    ]
+    excluded = settings.excluded_device_ids
+    plan = []
+    for device in raw_plan:
+        status = "will_restart"
+        note = None
+        if device["device_id"] in excluded:
+            status = "excluded"
+            note = "excluded from ordered runs"
+        elif settings.skip_offline and device.get("online") is False:
+            status = "skipped_offline"
+            note = "offline"
+        elif not device.get("restart_entity_id"):
+            status = "no_button"
+            note = "no restart button"
+        plan.append(
+            {
+                "device_id": device["device_id"],
+                "name": device["name"],
+                "role": device.get("role"),
+                "role_label": device.get("role_label"),
+                "restart_entity_id": device.get("restart_entity_id"),
+                "online": device.get("online"),
+                "status": status,
+                "note": note,
+            }
+        )
     connection.send_result(
         msg["id"],
         {
             "plan": plan,
             "count": len(plan),
+            "will_restart": len([p for p in plan if p["status"] == "will_restart"]),
             "role_filter": role_filter,
             "custom_order": bool(settings.restart_order) and not role_filter,
+            "skip_offline": settings.skip_offline,
+            "restart_mode": settings.restart_mode,
             "delay_between_devices": settings.delay_between_devices,
             "delay_between_roles": settings.delay_between_roles,
         },
@@ -1093,6 +1261,85 @@ async def websocket_restart_progress(
         "index": 0,
     }
     connection.send_result(msg["id"], {"progress": progress})
+
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_CANCEL_RESTART})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_cancel_restart(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Request cancel of the in-progress ordered restart after the current device."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if not domain_data.get("restart_all_running"):
+        connection.send_result(
+            msg["id"], {"status": "idle", "message": "No ordered restart running"}
+        )
+        return
+    domain_data["cancel_restart"] = True
+    progress = domain_data.get("restart_progress") or {}
+    progress = {**progress, "phase": "cancelling", "cancel_requested": True}
+    domain_data["restart_progress"] = progress
+    hass.bus.async_fire(EVENT_RESTART_PROGRESS, progress)
+    connection.send_result(
+        msg["id"],
+        {
+            "status": "cancelling",
+            "message": "Will stop after the current device finishes",
+        },
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_EXPORT_DEVICES})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_export_devices(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return device inventory as CSV text."""
+    import csv
+    import io
+
+    devices = _build_device_list(hass)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "name",
+            "model",
+            "role",
+            "site",
+            "ip",
+            "firmware",
+            "online",
+            "clients",
+            "can_restart",
+            "update_available",
+            "device_id",
+        ]
+    )
+    for d in devices:
+        writer.writerow(
+            [
+                d.get("name"),
+                d.get("model"),
+                d.get("role"),
+                d.get("site"),
+                d.get("ip"),
+                d.get("sw_version"),
+                d.get("online"),
+                d.get("clients"),
+                d.get("can_restart"),
+                d.get("update_available"),
+                d.get("device_id"),
+            ]
+        )
+    connection.send_result(msg["id"], {"csv": buf.getvalue(), "count": len(devices)})
 
 
 async def async_register_panel(hass: HomeAssistant, *, update: bool = False) -> None:

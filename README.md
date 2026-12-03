@@ -1,5 +1,14 @@
 # UniFi Mgmt
 
+<p align="center">
+  <img src="images/logo-wide.png" alt="UniFi Mgmt" width="480">
+</p>
+
+<p align="center">
+  <img src="images/icon.png" alt="UniFi Mgmt icon" width="96">
+</p>
+
+
 [![GitHub release](https://img.shields.io/github/release/bisman-automations/ha-unifi-mgmt.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/releases)
 [![Test](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/test.yml/badge.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/test.yml)
 [![Validate](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/validate.yml/badge.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/validate.yml)

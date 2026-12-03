@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.9] - 2026-12-03
+
+### Added
+
+- Stronger **cache-first** panel load (localStorage + server cache, never hang on Loading).
+- Cancel ordered restart after the current device.
+- Marketplace brand icons and README logo assets.
+
+### Fixed
+
+- Schedule / settings / history websocket handlers no longer fail the panel load.
+- Device refresh failures keep last good cache and surface a clear message.
+
 ## [0.0.8] - 2026-12-03
 
 ### Added
@@ -125,6 +138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[0.0.9]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.5...v0.0.6
