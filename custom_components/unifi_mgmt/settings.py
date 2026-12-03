@@ -1,4 +1,4 @@
-"""User settings for UniFi Mgmt (delays, alerts, restart order)."""
+"""User settings for UniFi Mgmt."""
 
 from __future__ import annotations
 
@@ -19,8 +19,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "delay_between_devices": DEFAULT_DELAY_BETWEEN_DEVICES,
     "delay_between_roles": DEFAULT_DELAY_BETWEEN_ROLES,
     "gateway_offline_notify": True,
-    # Ordered list of Home Assistant device_ids. Empty = use role order.
     "restart_order": [],
+    "excluded_device_ids": [],
+    "skip_offline": True,
+    "device_delays": {},  # device_id -> extra seconds after that device
+    "restart_mode": "auto",  # auto | soft | hard
+    "hide_virtual": True,
 }
 
 
@@ -38,10 +42,21 @@ class SettingsManager:
         if data:
             merged = dict(DEFAULT_SETTINGS)
             merged.update(data)
-            order = merged.get("restart_order") or []
-            if not isinstance(order, list):
-                order = []
-            merged["restart_order"] = [str(x) for x in order]
+            for key in ("restart_order", "excluded_device_ids"):
+                val = merged.get(key) or []
+                if not isinstance(val, list):
+                    val = []
+                merged[key] = [str(x) for x in val]
+            delays = merged.get("device_delays") or {}
+            if not isinstance(delays, dict):
+                delays = {}
+            merged["device_delays"] = {
+                str(k): max(0, min(600, int(v))) for k, v in delays.items()
+            }
+            mode = merged.get("restart_mode") or "auto"
+            if mode not in ("auto", "soft", "hard"):
+                mode = "auto"
+            merged["restart_mode"] = mode
             self._data = merged
 
     @property
@@ -68,8 +83,27 @@ class SettingsManager:
 
     @property
     def restart_order(self) -> list[str]:
-        order = self._data.get("restart_order") or []
-        return [str(x) for x in order]
+        return [str(x) for x in (self._data.get("restart_order") or [])]
+
+    @property
+    def excluded_device_ids(self) -> set[str]:
+        return {str(x) for x in (self._data.get("excluded_device_ids") or [])}
+
+    @property
+    def skip_offline(self) -> bool:
+        return bool(self._data.get("skip_offline", True))
+
+    @property
+    def device_delays(self) -> dict[str, int]:
+        return dict(self._data.get("device_delays") or {})
+
+    @property
+    def restart_mode(self) -> str:
+        return str(self._data.get("restart_mode") or "auto")
+
+    @property
+    def hide_virtual(self) -> bool:
+        return bool(self._data.get("hide_virtual", True))
 
     async def async_update(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Apply updates and persist."""
@@ -86,12 +120,31 @@ class SettingsManager:
                 updates["gateway_offline_notify"]
             )
         if "restart_order" in updates:
-            order = updates["restart_order"]
-            if order is None:
-                order = []
+            order = updates["restart_order"] or []
             if not isinstance(order, list):
-                raise ValueError("restart_order must be a list of device_ids")
+                raise ValueError("restart_order must be a list")
             self._data["restart_order"] = [str(x) for x in order]
+        if "excluded_device_ids" in updates:
+            ids = updates["excluded_device_ids"] or []
+            if not isinstance(ids, list):
+                raise ValueError("excluded_device_ids must be a list")
+            self._data["excluded_device_ids"] = [str(x) for x in ids]
+        if "skip_offline" in updates:
+            self._data["skip_offline"] = bool(updates["skip_offline"])
+        if "device_delays" in updates:
+            delays = updates["device_delays"] or {}
+            if not isinstance(delays, dict):
+                raise ValueError("device_delays must be a dict")
+            self._data["device_delays"] = {
+                str(k): max(0, min(600, int(v))) for k, v in delays.items()
+            }
+        if "restart_mode" in updates:
+            mode = updates["restart_mode"] or "auto"
+            if mode not in ("auto", "soft", "hard"):
+                raise ValueError("restart_mode must be auto, soft, or hard")
+            self._data["restart_mode"] = mode
+        if "hide_virtual" in updates:
+            self._data["hide_virtual"] = bool(updates["hide_virtual"])
         await self._store.async_save(self._data)
         return self.data
 

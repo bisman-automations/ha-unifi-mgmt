@@ -97,3 +97,39 @@ between role tiers so the network can settle.
 ## License
 
 MIT
+
+
+## Automation events
+
+| Event | When | Useful data |
+|-------|------|-------------|
+| `unifi_mgmt_restart_progress` | Each step of an ordered run | `running`, `phase`, `index`, `total`, `current_name`, `current_role`, `completed`, `failed` |
+| `unifi_mgmt_restart_finished` | Ordered run completes | `restarted`, `failed`, `role_filter`, `results` |
+
+Example — notify when finished:
+
+```yaml
+automation:
+  - alias: UniFi ordered restart finished
+    trigger:
+      - platform: event
+        event_type: unifi_mgmt_restart_finished
+    action:
+      - service: notify.persistent_notification
+        data:
+          title: UniFi restart finished
+          message: >
+            {{ trigger.event.data.restarted }} requested,
+            {{ trigger.event.data.failed }} failed
+```
+
+Example — call ordered restart from a script:
+
+```yaml
+script:
+  unifi_weekly_restart:
+    sequence:
+      - service: unifi_mgmt.restart_all
+        data:
+          notify: true
+```

@@ -28,6 +28,10 @@ class UnifiMgmtPanel extends HTMLElement {
     this._progressUnsub = null;
     this._orderDraft = null;
     this._orderSaving = false;
+    this._siteFilter = null;
+    this._updateOnly = false;
+    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
+    this._dragIndex = null;
   }
 
   set hass(hass) {
@@ -160,6 +164,47 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   
+  _siteList() {
+    const sites = new Set();
+    for (const d of this._devices) {
+      if (d.site) sites.add(d.site);
+    }
+    return [...sites].sort();
+  }
+
+  _toggleExclude(deviceId) {
+    const cur = new Set(
+      (this._settings && this._settings.excluded_device_ids) || []
+    );
+    if (cur.has(deviceId)) cur.delete(deviceId);
+    else cur.add(deviceId);
+    this._saveSettings({ excluded_device_ids: [...cur] });
+  }
+
+  _setDeviceDelay(deviceId, seconds) {
+    const delays = {
+      ...((this._settings && this._settings.device_delays) || {}),
+    };
+    const n = Math.max(0, Math.min(600, Number(seconds) || 0));
+    if (n <= 0) delete delays[deviceId];
+    else delays[deviceId] = n;
+    this._saveSettings({ device_delays: delays });
+  }
+
+  _onDragStart(index) {
+    this._dragIndex = index;
+  }
+
+  _onDrop(index) {
+    if (this._dragIndex == null || this._dragIndex === index) return;
+    const list = this._restartableOrdered().map((d) => d.device_id);
+    const [item] = list.splice(this._dragIndex, 1);
+    list.splice(index, 0, item);
+    this._orderDraft = list;
+    this._dragIndex = null;
+    this._render();
+  }
+
   _restartableOrdered() {
     const restartable = this._devices.filter((d) => d.can_restart);
     const saved = (this._settings && this._settings.restart_order) || [];
@@ -220,6 +265,10 @@ class UnifiMgmtPanel extends HTMLElement {
       this._error = err.message || String(err);
     } finally {
       this._orderSaving = false;
+    this._siteFilter = null;
+    this._updateOnly = false;
+    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
+    this._dragIndex = null;
       this._render();
     }
   }
@@ -236,6 +285,10 @@ class UnifiMgmtPanel extends HTMLElement {
       this._error = err.message || String(err);
     } finally {
       this._orderSaving = false;
+    this._siteFilter = null;
+    this._updateOnly = false;
+    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
+    this._dragIndex = null;
       this._render();
     }
   }
@@ -253,7 +306,7 @@ class UnifiMgmtPanel extends HTMLElement {
     const rows = list
       .map(
         (d, i) => `
-        <div class="order-row">
+        <div class="order-row" draggable="true" data-drag-idx="${i}">
           <span class="order-idx">${i + 1}</span>
           <span class="order-name">${this._escape(d.name)}
             <span class="order-role">${this._escape(d.role_label || d.role || "")}</span>
@@ -509,8 +562,17 @@ class UnifiMgmtPanel extends HTMLElement {
 
   _filteredDevices() {
     let list = [...this._devices];
+    const excluded = new Set(
+      (this._settings && this._settings.excluded_device_ids) || []
+    );
     if (this._offlineOnly) {
       list = list.filter((d) => d.online === false);
+    }
+    if (this._updateOnly) {
+      list = list.filter((d) => d.update_available);
+    }
+    if (this._siteFilter) {
+      list = list.filter((d) => (d.site || "") === this._siteFilter);
     }
     const q = this._filter.trim().toLowerCase();
     if (q) {
@@ -523,6 +585,8 @@ class UnifiMgmtPanel extends HTMLElement {
           (d.site || "").toLowerCase().includes(q)
       );
     }
+    // Keep excluded visible but we mark them in the card
+    this._excludedSet = excluded;
     const rank = { gateway: 0, switch: 1, ap: 2, other: 3 };
     if (this._sort === "name") {
       list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
@@ -713,6 +777,28 @@ class UnifiMgmtPanel extends HTMLElement {
             <option value="false" ${settings.gateway_offline_notify === false ? "selected" : ""}>Off</option>
           </select>
         </div>
+        <div class="schedule-row">
+          <label>Skip offline devices</label>
+          <select id="set-skip-offline">
+            <option value="true" ${settings.skip_offline !== false ? "selected" : ""}>On</option>
+            <option value="false" ${settings.skip_offline === false ? "selected" : ""}>Off</option>
+          </select>
+        </div>
+        <div class="schedule-row">
+          <label>Restart mode</label>
+          <select id="set-restart-mode">
+            <option value="auto" ${ (settings.restart_mode || "auto") === "auto" ? "selected" : ""}>Auto</option>
+            <option value="soft" ${settings.restart_mode === "soft" ? "selected" : ""}>Soft</option>
+            <option value="hard" ${settings.restart_mode === "hard" ? "selected" : ""}>Hard / power cycle</option>
+          </select>
+        </div>
+        <div class="schedule-row">
+          <label>Hide virtual devices</label>
+          <select id="set-hide-virtual">
+            <option value="true" ${settings.hide_virtual !== false ? "selected" : ""}>On</option>
+            <option value="false" ${settings.hide_virtual === false ? "selected" : ""}>Off</option>
+          </select>
+        </div>
         <div class="schedule-meta">
           <div><span class="muted">Status</span> ${enabled ? `<span class="badge online">Scheduled</span>` : `<span class="badge unknown">Off</span>`}</div>
           <div><span class="muted">Next</span> ${this._escape(this._formatWhen(s.next_run))}</div>
@@ -777,6 +863,16 @@ class UnifiMgmtPanel extends HTMLElement {
         .order-move { width:2rem; height:2rem; border:1px solid var(--divider-color); border-radius:6px; background:transparent; color: var(--primary-text-color); cursor:pointer; }
         .order-move:hover:not(:disabled) { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
         .order-move:disabled { opacity:0.35; cursor:not-allowed; }
+        .order-row[draggable="true"] { cursor: grab; }
+        .site-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+        .chip { padding:4px 10px; border-radius:999px; border:1px solid var(--divider-color); background:transparent; color: var(--primary-text-color); cursor:pointer; font-size:0.8rem; }
+        .chip.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+        .grid.compact { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap:8px; }
+        .grid.compact .card { padding:10px; gap:6px; }
+        .card-extra { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; font-size:0.8rem; }
+        .delay-label { display:flex; align-items:center; gap:4px; color: var(--secondary-text-color); }
+        .delay-input { width:3.5rem; padding:2px 6px; border:1px solid var(--divider-color); border-radius:6px; background: var(--card-background-color); color: var(--primary-text-color); }
+
         .card.restarting { outline: 2px solid var(--primary-color); }
         .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
         .card { background: var(--card-background-color); border-radius:12px; padding:16px; border:1px solid var(--divider-color); display:flex; flex-direction:column; gap:10px; }
@@ -843,8 +939,23 @@ class UnifiMgmtPanel extends HTMLElement {
           <option value="site" ${this._sort === "site" ? "selected" : ""}>Sort by site</option>
         </select>
         <button class="toggle ${this._offlineOnly ? "active" : ""}" id="offline-only">Offline only${offline ? ` (${offline})` : ""}</button>
+        <button class="toggle ${this._updateOnly ? "active" : ""}" id="update-only">Updates</button>
+        <button class="toggle ${this._compact ? "active" : ""}" id="compact">Compact</button>
         <button class="refresh" id="refresh">Refresh</button>
       </div>
+      ${
+        this._siteList().length
+          ? `<div class="site-chips">
+              <button class="chip ${!this._siteFilter ? "active" : ""}" data-site="">All sites</button>
+              ${this._siteList()
+                .map(
+                  (s) =>
+                    `<button class="chip ${this._siteFilter === s ? "active" : ""}" data-site="${this._escape(s)}">${this._escape(s)}</button>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
 
       <div class="role-bar">
         <button class="restart-all" id="restart-all" ${this._restartAllRunning || restartable === 0 ? "disabled" : ""}>
@@ -916,7 +1027,7 @@ class UnifiMgmtPanel extends HTMLElement {
                 ? "No offline devices."
                 : "No devices match the current filter."
             }</div>`
-          : `<div class="grid">${devices
+          : `<div class="grid ${this._compact ? "compact" : ""}">${devices
               .map(
                 (d) => `
             <div class="card ${this._progress && this._progress.running && this._progress.current_device_id === d.device_id ? "restarting" : ""}">
@@ -940,16 +1051,28 @@ class UnifiMgmtPanel extends HTMLElement {
               </dl>
               <div class="actions">
                 <button class="restart" data-id="${this._escape(d.device_id)}" ${
-                  !d.can_restart || this._restarting.has(d.device_id) ? "disabled" : ""
+                  !d.can_restart || this._restarting.has(d.device_id) || (this._excludedSet && this._excludedSet.has(d.device_id)) ? "disabled" : ""
                 }>${
                   this._restarting.has(d.device_id)
                     ? "Restarting…"
+                    : this._excludedSet && this._excludedSet.has(d.device_id)
+                    ? "Excluded"
                     : d.can_restart
                     ? "Restart"
                     : "No restart"
                 }</button>
+                <button class="toggle ${this._excludedSet && this._excludedSet.has(d.device_id) ? "active" : ""}" data-exclude="${this._escape(d.device_id)}" title="Exclude from Restart all">Excl.</button>
                 <a class="device-link" href="/config/devices/device/${d.device_id}" target="_top">Device →</a>
                 ${d.configuration_url ? `<a class="device-link" href="${this._escape(d.configuration_url)}" target="_blank" rel="noopener">UniFi →</a>` : ""}
+              </div>
+              <div class="card-extra">
+                ${d.clients != null ? `<span class="muted">Clients: ${d.clients}</span>` : ""}
+                <label class="delay-label">Extra delay
+                  <input type="number" min="0" max="600" class="delay-input" data-delay-id="${this._escape(d.device_id)}" value="${
+                    (this._settings && this._settings.device_delays && this._settings.device_delays[d.device_id]) || 0
+                  }" />s
+                </label>
+                ${d.can_hard_restart ? `<span class="badge update">Hard available</span>` : ""}
               </div>
             </div>`
               )
@@ -973,6 +1096,38 @@ class UnifiMgmtPanel extends HTMLElement {
     if (sortEl) sortEl.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
     const offlineEl = this.shadowRoot.getElementById("offline-only");
     if (offlineEl) offlineEl.addEventListener("click", () => { this._offlineOnly = !this._offlineOnly; this._render(); });
+    const updateEl = this.shadowRoot.getElementById("update-only");
+    if (updateEl) updateEl.addEventListener("click", () => { this._updateOnly = !this._updateOnly; this._render(); });
+    const compactEl = this.shadowRoot.getElementById("compact");
+    if (compactEl) compactEl.addEventListener("click", () => {
+      this._compact = !this._compact;
+      localStorage.setItem("unifi_mgmt_compact", this._compact ? "1" : "0");
+      this._render();
+    });
+    this.shadowRoot.querySelectorAll("button.chip[data-site]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const site = btn.getAttribute("data-site") || null;
+        this._siteFilter = site || null;
+        this._render();
+      });
+    });
+    this.shadowRoot.querySelectorAll("button[data-exclude]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-exclude");
+        if (id) this._toggleExclude(id);
+      });
+    });
+    this.shadowRoot.querySelectorAll("input.delay-input").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const id = inp.getAttribute("data-delay-id");
+        if (id) this._setDeviceDelay(id, inp.value);
+      });
+    });
+    this.shadowRoot.querySelectorAll(".order-row[draggable]").forEach((row) => {
+      row.addEventListener("dragstart", () => this._onDragStart(Number(row.getAttribute("data-drag-idx"))));
+      row.addEventListener("dragover", (e) => e.preventDefault());
+      row.addEventListener("drop", () => this._onDrop(Number(row.getAttribute("data-drag-idx"))));
+    });
     const refreshEl = this.shadowRoot.getElementById("refresh");
     if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
     const restartAllEl = this.shadowRoot.getElementById("restart-all");
@@ -1025,6 +1180,12 @@ class UnifiMgmtPanel extends HTMLElement {
         if (dr) settings.delay_between_roles = Number(dr.value);
         const gw = this.shadowRoot.getElementById("set-gw-notify");
         if (gw) settings.gateway_offline_notify = gw.value === "true";
+        const sk = this.shadowRoot.getElementById("set-skip-offline");
+        if (sk) settings.skip_offline = sk.value === "true";
+        const rm = this.shadowRoot.getElementById("set-restart-mode");
+        if (rm) settings.restart_mode = rm.value;
+        const hv = this.shadowRoot.getElementById("set-hide-virtual");
+        if (hv) settings.hide_virtual = hv.value === "true";
         if (Object.keys(settings).length) this._saveSettings(settings);
       });
     }

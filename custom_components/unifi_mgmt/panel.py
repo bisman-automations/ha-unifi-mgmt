@@ -81,16 +81,35 @@ def _unifi_config_entry_ids(hass: HomeAssistant) -> set[str]:
     }
 
 
-def _is_network_device(device: dr.DeviceEntry) -> bool:
-    """Prefer UniFi Network hardware; exclude pure client trackers when possible.
+def _is_virtual_device(device: dr.DeviceEntry) -> bool:
+    """True for UniFi WLAN / Network Application style non-hardware entries."""
+    model = (device.model or "").strip().lower()
+    name = (device.name_by_user or device.name or "").strip().lower()
+    hay = f"{model} {name}"
+    virtual_tokens = (
+        "unifi wlan",
+        "uniFi wlan",
+        "network application",
+        "unifi network application",
+        "unifi network",
+        "wlan",
+    )
+    # Exact-ish virtual models from the UI
+    if model in {"unifi wlan", "unifi network", "unifi network application"}:
+        return True
+    if name in {"unifi network", "unifi network application"}:
+        return True
+    if "wlan" in model and "uap" not in model and "u6" not in model and "u7" not in model:
+        return True
+    if "network application" in hay:
+        return True
+    return False
 
-    Include when any of:
-    - manufacturer looks like Ubiquiti / UI
-    - identifiers domain is unifi
-    - model is present (UniFi gear almost always has a model)
-    - device has a restart button (checked later — keep candidate)
-    Exclude clients that only look like phones/laptops with no model.
-    """
+
+def _is_network_device(device: dr.DeviceEntry) -> bool:
+    """Prefer UniFi Network hardware over clients and virtual entries."""
+    if _is_virtual_device(device):
+        return False
     manufacturer = (device.manufacturer or "").lower()
     if any(x in manufacturer for x in ("ubiquiti", "ui.com", "unifi")):
         return True
@@ -99,30 +118,71 @@ def _is_network_device(device: dr.DeviceEntry) -> bool:
             return True
     model = (device.model or "").strip()
     if model and model.lower() not in ("", "none", "unknown"):
-        # Client devices from UniFi sometimes get a vendor model; still include
-        # if tied only to unifi entry — caller already filtered by entry.
         return True
     name = (device.name_by_user or device.name or "").lower()
-    # Known UniFi product name tokens
     tokens = (
-        "udm", "udr", "uxg", "usg", "usw", "uap", "u6", "u7", "dream machine",
-        "dream router", "access point", "switch", "gateway", "cloud gateway",
+        "udm",
+        "udr",
+        "uxg",
+        "usg",
+        "usw",
+        "uap",
+        "u6",
+        "u7",
+        "dream machine",
+        "dream router",
+        "access point",
+        "switch",
+        "gateway",
+        "cloud gateway",
     )
     return any(t in name for t in tokens)
 
 
-def _find_restart_button(
+def _find_restart_buttons(
     hass: HomeAssistant, device_id: str, entity_reg: er.EntityRegistry
-) -> str | None:
-    """Return the entity_id of the Restart UniFi device button, if present."""
+) -> dict[str, str | None]:
+    """Return soft/hard restart button entity_ids when present."""
+    soft: str | None = None
+    hard: str | None = None
+    generic: str | None = None
     for entity in er.async_entries_for_device(entity_reg, device_id):
         if entity.domain != "button" or entity.disabled:
             continue
         uid = (entity.unique_id or "").lower()
         name = (entity.original_name or entity.name or "").lower()
-        if "restart" in uid or "restart" in name:
-            return entity.entity_id
-    return None
+        blob = f"{uid} {name}"
+        if any(t in blob for t in ("power_cycle", "power cycle", "powercycle", "poE cycle", "poe cycle")):
+            hard = entity.entity_id
+            continue
+        if "restart" in blob:
+            if any(t in blob for t in ("hard", "force")):
+                hard = hard or entity.entity_id
+            elif any(t in blob for t in ("soft",)):
+                soft = soft or entity.entity_id
+            else:
+                generic = generic or entity.entity_id
+    soft = soft or generic
+    return {"soft": soft, "hard": hard, "generic": generic}
+
+
+def _find_restart_button(
+    hass: HomeAssistant, device_id: str, entity_reg: er.EntityRegistry
+) -> str | None:
+    """Return preferred restart button entity_id."""
+    buttons = _find_restart_buttons(hass, device_id, entity_reg)
+    return buttons.get("soft") or buttons.get("hard") or buttons.get("generic")
+
+
+def _pick_restart_entity(
+    buttons: dict[str, str | None], mode: str
+) -> str | None:
+    """Pick soft/hard/auto restart entity."""
+    if mode == "hard":
+        return buttons.get("hard") or buttons.get("soft") or buttons.get("generic")
+    if mode == "soft":
+        return buttons.get("soft") or buttons.get("generic") or buttons.get("hard")
+    return buttons.get("soft") or buttons.get("generic") or buttons.get("hard")
 
 
 def _looks_like_ip(value: str) -> bool:
@@ -275,19 +335,26 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
         if device.disabled:
             continue
 
-        restart_entity = _find_restart_button(hass, device.id, entity_reg)
+        buttons = _find_restart_buttons(hass, device.id, entity_reg)
+        restart_entity = (
+            buttons.get("soft")
+            or buttons.get("generic")
+            or buttons.get("hard")
+        )
+        virtual = _is_virtual_device(device)
         # Keep network hardware OR anything with a UniFi restart button
-        if not _is_network_device(device) and restart_entity is None:
+        if virtual:
+            # Still track unless hide is applied by caller/filter below
+            pass
+        elif not _is_network_device(device) and restart_entity is None:
             continue
 
         seen.add(device.id)
         status = _device_status(hass, device.id, entity_reg)
         role = classify_device(device)
 
-        # Prefer device registry IP-ish configuration_url host if still missing
         ip = status.get("ip")
         if not ip and device.configuration_url:
-            # e.g. https://192.168.1.1
             try:
                 from urllib.parse import urlparse
 
@@ -296,6 +363,28 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                     ip = host
             except Exception:  # noqa: BLE001
                 pass
+        # Device registry network connections sometimes carry MAC only; scan states
+        if not ip:
+            for entity in er.async_entries_for_device(entity_reg, device.id):
+                if entity.disabled:
+                    continue
+                st = hass.states.get(entity.entity_id)
+                if st is None:
+                    continue
+                for key in (
+                    "ip",
+                    "ip_address",
+                    "lan_ip",
+                    "ipv4",
+                    "host",
+                    "address",
+                ):
+                    val = (st.attributes or {}).get(key)
+                    if isinstance(val, str) and _looks_like_ip(val):
+                        ip = val
+                        break
+                if ip:
+                    break
 
         site = _device_site(device, hass, entity_reg)
         devices.append(
@@ -308,10 +397,14 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "area_id": device.area_id,
                 "configuration_url": device.configuration_url,
                 "restart_entity_id": restart_entity,
+                "restart_soft_entity_id": buttons.get("soft") or buttons.get("generic"),
+                "restart_hard_entity_id": buttons.get("hard"),
                 "can_restart": restart_entity is not None,
+                "can_hard_restart": buttons.get("hard") is not None,
                 "role": role,
                 "role_label": role_label(role),
                 "site": site,
+                "virtual": virtual,
                 "online": status["online"],
                 "uptime": status["uptime"],
                 "ip": ip,
@@ -322,6 +415,17 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 ],
             }
         )
+
+    # Hide virtual devices when settings say so (default on)
+    hide_virtual = True
+    settings_data = hass.data.get(DOMAIN, {}).get("settings")
+    if settings_data is not None:
+        try:
+            hide_virtual = bool(settings_data.hide_virtual)
+        except Exception:  # noqa: BLE001
+            hide_virtual = True
+    if hide_virtual:
+        devices = [d for d in devices if not d.get("virtual")]
 
     role_rank = {r: i for i, r in enumerate(RESTART_ORDER)}
     devices.sort(
@@ -416,11 +520,26 @@ async def async_ordered_restart(
     delay_devices = settings.delay_between_devices
     delay_roles = settings.delay_between_roles
     custom_order = settings.restart_order
+    excluded = settings.excluded_device_ids
+    skip_offline = settings.skip_offline
+    device_delays = settings.device_delays
+    restart_mode = settings.restart_mode
 
     devices = _build_device_list(hass)
+    # Apply exclusions
+    devices = [d for d in devices if d["device_id"] not in excluded]
     plan = _build_restart_plan(
         devices, role_filter=role_filter, custom_order=custom_order
     )
+    # Resolve restart entity by mode
+    for d in plan:
+        buttons = {
+            "soft": d.get("restart_soft_entity_id"),
+            "hard": d.get("restart_hard_entity_id"),
+            "generic": d.get("restart_entity_id"),
+        }
+        d["restart_entity_id"] = _pick_restart_entity(buttons, restart_mode)
+
     total = len(plan)
     results: list[dict[str, Any]] = []
 
@@ -457,7 +576,40 @@ async def async_ordered_restart(
     for i, device in enumerate(plan):
         step += 1
         role = device.get("role") or "other"
-        entity_id = device["restart_entity_id"]
+        entity_id = device.get("restart_entity_id")
+        if skip_offline and device.get("online") is False:
+            results.append(
+                {
+                    "device_id": device["device_id"],
+                    "name": device["name"],
+                    "role": role,
+                    "status": "skipped_offline",
+                }
+            )
+            _set_progress(
+                phase="restarting",
+                index=step,
+                current_name=device["name"],
+                current_role=role,
+                current_device_id=device["device_id"],
+                completed=[
+                    r
+                    for r in results
+                    if r["status"] in ("restart_requested", "skipped_offline")
+                ],
+                failed=[r for r in results if r["status"] == "failed"],
+            )
+            continue
+        if not entity_id:
+            results.append(
+                {
+                    "device_id": device["device_id"],
+                    "name": device["name"],
+                    "role": role,
+                    "status": "skipped_no_button",
+                }
+            )
+            continue
         _set_progress(
             phase="restarting",
             index=step,
@@ -521,17 +673,24 @@ async def async_ordered_restart(
                 failed=[r for r in results if r["status"] == "failed"],
             )
             await asyncio.sleep(delay_roles)
-        elif delay_devices:
-            _set_progress(
-                phase="waiting_device",
-                index=step,
-                current_name=device["name"],
-                current_role=role,
-                wait_seconds=delay_devices,
-                completed=[r for r in results if r["status"] == "restart_requested"],
-                failed=[r for r in results if r["status"] == "failed"],
-            )
-            await asyncio.sleep(delay_devices)
+        else:
+            extra = int(device_delays.get(device["device_id"], 0) or 0)
+            wait = delay_devices + extra
+            if wait:
+                _set_progress(
+                    phase="waiting_device",
+                    index=step,
+                    current_name=device["name"],
+                    current_role=role,
+                    wait_seconds=wait,
+                    completed=[
+                        r
+                        for r in results
+                        if r["status"] == "restart_requested"
+                    ],
+                    failed=[r for r in results if r["status"] == "failed"],
+                )
+                await asyncio.sleep(wait)
 
     try:
         mgr = await async_get_schedule_manager(hass)
@@ -837,6 +996,11 @@ async def websocket_get_settings(
         ),
         vol.Optional("gateway_offline_notify"): bool,
         vol.Optional("restart_order"): [str],
+        vol.Optional("excluded_device_ids"): [str],
+        vol.Optional("skip_offline"): bool,
+        vol.Optional("device_delays"): dict,
+        vol.Optional("restart_mode"): vol.In(["auto", "soft", "hard"]),
+        vol.Optional("hide_virtual"): bool,
     }
 )
 @websocket_api.require_admin
@@ -855,6 +1019,11 @@ async def websocket_set_settings(
             "delay_between_roles",
             "gateway_offline_notify",
             "restart_order",
+            "excluded_device_ids",
+            "skip_offline",
+            "device_delays",
+            "restart_mode",
+            "hide_virtual",
         )
         if k in msg
     }
