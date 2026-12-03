@@ -2,16 +2,52 @@
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
-from .panel import async_ordered_restart, async_register_panel, async_setup_panel_api
+from .const import (
+    ATTR_DEVICE_ID,
+    ATTR_NOTIFY,
+    ATTR_ROLE,
+    DOMAIN,
+    RESTART_ORDER,
+    SERVICE_RESTART_ALL,
+    SERVICE_RESTART_DEVICE,
+)
+from .panel import (
+    async_ordered_restart,
+    async_register_panel,
+    async_setup_panel_api,
+    _find_restart_button,
+    _press_restart,
+    _unifi_config_entry_ids,
+)
 from .schedule import async_get_schedule_manager
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+SERVICE_RESTART_DEVICE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_DEVICE_ID): cv.string,
+    }
+)
+
+SERVICE_RESTART_ALL_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_ROLE): vol.In(list(RESTART_ORDER)),
+        vol.Optional(ATTR_NOTIFY, default=True): cv.boolean,
+    }
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -19,9 +55,53 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_panel_api(hass)
     await async_register_panel(hass)
 
-    # Ensure schedule manager is loaded and wired even before a config entry
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(lambda: async_ordered_restart(hass))
+    mgr.set_restart_callback(
+        lambda: async_ordered_restart(hass, notify=True)
+    )
+
+    async def handle_restart_device(call: ServiceCall) -> None:
+        device_id = call.data[ATTR_DEVICE_ID]
+        device_reg = dr.async_get(hass)
+        entity_reg = er.async_get(hass)
+        device = device_reg.async_get(device_id)
+        if device is None:
+            raise ValueError(f"Device not found: {device_id}")
+        unifi_ids = _unifi_config_entry_ids(hass)
+        if not device.config_entries & unifi_ids:
+            raise ValueError("Device does not belong to the UniFi integration")
+        entity_id = _find_restart_button(hass, device_id, entity_reg)
+        if entity_id is None:
+            raise ValueError(
+                "No restart button for this device (UniFi admin privileges required)"
+            )
+        await _press_restart(hass, entity_id)
+        _LOGGER.info("Service restart_device: %s → %s", device_id, entity_id)
+
+    async def handle_restart_all(call: ServiceCall) -> None:
+        role = call.data.get(ATTR_ROLE)
+        notify = call.data.get(ATTR_NOTIFY, True)
+        running = hass.data.setdefault(DOMAIN, {}).get("restart_all_running")
+        if running:
+            raise ValueError("An ordered restart is already in progress")
+        hass.data[DOMAIN]["restart_all_running"] = True
+        try:
+            await async_ordered_restart(hass, role_filter=role, notify=notify)
+        finally:
+            hass.data[DOMAIN]["restart_all_running"] = False
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RESTART_DEVICE,
+        handle_restart_device,
+        schema=SERVICE_RESTART_DEVICE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RESTART_ALL,
+        handle_restart_all,
+        schema=SERVICE_RESTART_ALL_SCHEMA,
+    )
     return True
 
 
@@ -29,7 +109,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up UniFi Mgmt from a config entry."""
     await async_register_panel(hass, update=True)
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(lambda: async_ordered_restart(hass))
+    mgr.set_restart_callback(
+        lambda: async_ordered_restart(hass, notify=True)
+    )
     return True
 
 

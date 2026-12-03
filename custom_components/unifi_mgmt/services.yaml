@@ -1,0 +1,43 @@
+restart_device:
+  name: Restart UniFi device
+  description: Press the UniFi “Restart UniFi device” button for one network device.
+  fields:
+    device_id:
+      name: Device
+      description: Home Assistant device id of the UniFi network device.
+      required: true
+      selector:
+        device:
+          filter:
+            integration: unifi
+
+restart_all:
+  name: Ordered restart all
+  description: >
+    Restart UniFi network devices in order — gateways, then switches, then
+    access points — with short pauses between devices and between tiers.
+  fields:
+    role:
+      name: Role filter
+      description: >
+        Optional. Only restart devices of this role. Leave empty to restart
+        every restartable device in the full order.
+      required: false
+      selector:
+        select:
+          options:
+            - label: Gateway
+              value: gateway
+            - label: Switch
+              value: switch
+            - label: Access Point
+              value: ap
+            - label: Other
+              value: other
+    notify:
+      name: Notify when done
+      description: Create a persistent notification when the ordered restart finishes.
+      required: false
+      default: true
+      selector:
+        boolean:

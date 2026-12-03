@@ -76,6 +76,27 @@ you ask it to.
 3. The integration is a single instance. Once it is added, the
    **UniFi Mgmt** item appears in the sidebar for administrators.
 
+
+## Services
+
+| Service | Description |
+|---------|-------------|
+| `unifi_mgmt.restart_device` | Restart one UniFi network device by Home Assistant `device_id`. |
+| `unifi_mgmt.restart_all` | Ordered restart (gateway → switch → AP). Optional `role` filter (`gateway`, `switch`, `ap`, `other`) and `notify` (default `true`). |
+
+Example:
+
+```yaml
+action: unifi_mgmt.restart_all
+data:
+  role: ap
+  notify: true
+```
+
+## Diagnostics
+
+Download diagnostics from **Settings → Devices & services → UniFi Mgmt → ⋮ → Download diagnostics**. Includes device counts by role, schedule, and a redacted device list (IPs stripped).
+
 ## How restart works
 
 For each UniFi Network device the core integration creates a

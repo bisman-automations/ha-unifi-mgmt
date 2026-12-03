@@ -576,6 +576,10 @@ class UnifiMgmtPanel extends HTMLElement {
           background: rgba(10, 132, 255, 0.2);
           color: #0a84ff;
         }
+        .badge.update {
+          background: rgba(255, 159, 10, 0.25);
+          color: #ff9f0a;
+        }
         .meta {
           display: grid;
           grid-template-columns: auto 1fr;
@@ -742,6 +746,7 @@ class UnifiMgmtPanel extends HTMLElement {
                      <div class="badges">
                        ${this._statusBadge(d)}
                        ${this._roleBadge(d)}
+                       ${d.update_available ? '<span class="badge update">Update</span>' : ''}
                      </div>
                    </div>
                    <dl class="meta">

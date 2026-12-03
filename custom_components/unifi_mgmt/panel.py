@@ -10,7 +10,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import frontend, panel_custom, websocket_api
+from homeassistant.components import frontend, panel_custom, persistent_notification, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -92,6 +92,16 @@ def _find_restart_button(
     return None
 
 
+def _looks_like_ip(value: str) -> bool:
+    parts = value.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        return all(0 <= int(p) <= 255 for p in parts)
+    except ValueError:
+        return False
+
+
 def _device_status(
     hass: HomeAssistant, device_id: str, entity_reg: er.EntityRegistry
 ) -> dict[str, Any]:
@@ -102,6 +112,7 @@ def _device_status(
         "firmware": None,
         "ip": None,
         "clients": None,
+        "update_available": False,
     }
     for entity in er.async_entries_for_device(entity_reg, device_id):
         if entity.disabled:
@@ -111,19 +122,63 @@ def _device_status(
             continue
         uid = (entity.unique_id or "").lower()
         name = (entity.original_name or entity.name or "").lower()
+        attrs = state.attributes or {}
+
         if entity.domain == "device_tracker":
             status["online"] = state.state == "home"
+            # Client/device trackers often carry ip on attributes
+            for key in ("ip", "ip_address", "host"):
+                val = attrs.get(key)
+                if isinstance(val, str) and _looks_like_ip(val):
+                    status["ip"] = val
+                    break
+
+        if entity.domain == "update":
+            # Firmware update entity
+            if state.state == "on":
+                status["update_available"] = True
+            installed = attrs.get("installed_version") or attrs.get("installed_version")
+            latest = attrs.get("latest_version")
+            if installed and not status["firmware"]:
+                status["firmware"] = str(installed)
+            if latest and installed and str(latest) != str(installed):
+                status["update_available"] = True
+
         if "uptime" in uid or "uptime" in name:
             status["uptime"] = state.state
-        if "firmware" in uid or "version" in uid or "firmware" in name:
-            status["firmware"] = state.state
-        if "ip" in uid or "address" in name:
-            status["ip"] = state.state
-        if "clients" in uid or "client" in name:
+            # Some uptime sensors expose seconds as a number attribute
+            if status["uptime"] in (None, "unknown", "unavailable"):
+                if "uptime" in attrs:
+                    status["uptime"] = attrs.get("uptime")
+
+        if (
+            "firmware" in uid
+            or "version" in uid
+            or "firmware" in name
+            or "version" in name
+        ) and entity.domain in ("sensor", "binary_sensor"):
+            if state.state not in (None, "unknown", "unavailable", "on", "off"):
+                status["firmware"] = state.state
+
+        # IP sensors / attributes
+        if status["ip"] is None:
+            if "ip" in uid or "ip address" in name or name.endswith(" address"):
+                if state.state not in (None, "unknown", "unavailable") and _looks_like_ip(
+                    str(state.state)
+                ):
+                    status["ip"] = str(state.state)
+            for key in ("ip", "ip_address", "host", "lan_ip"):
+                val = attrs.get(key)
+                if isinstance(val, str) and _looks_like_ip(val):
+                    status["ip"] = val
+                    break
+
+        if "clients" in uid or ("client" in name and entity.domain == "sensor"):
             try:
                 status["clients"] = int(float(state.state))
             except (TypeError, ValueError):
                 pass
+
     return status
 
 
@@ -152,6 +207,19 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
         status = _device_status(hass, device.id, entity_reg)
         role = classify_device(device)
 
+        # Prefer device registry IP-ish configuration_url host if still missing
+        ip = status.get("ip")
+        if not ip and device.configuration_url:
+            # e.g. https://192.168.1.1
+            try:
+                from urllib.parse import urlparse
+
+                host = urlparse(device.configuration_url).hostname
+                if host and _looks_like_ip(host):
+                    ip = host
+            except Exception:  # noqa: BLE001
+                pass
+
         devices.append(
             {
                 "device_id": device.id,
@@ -166,15 +234,15 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "role_label": role_label(role),
                 "online": status["online"],
                 "uptime": status["uptime"],
-                "ip": status["ip"],
+                "ip": ip,
                 "clients": status["clients"],
+                "update_available": bool(status.get("update_available")),
                 "identifiers": [
                     f"{domain}:{value}" for domain, value in device.identifiers
                 ],
             }
         )
 
-    # Sort: role order, then online first, then by name
     role_rank = {r: i for i, r in enumerate(RESTART_ORDER)}
     devices.sort(
         key=lambda d: (
@@ -196,19 +264,39 @@ async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
     )
 
 
-async def async_ordered_restart(hass: HomeAssistant) -> dict[str, Any]:
-    """Restart all restartable UniFi devices in order: gateway → switch → AP.
+async def async_ordered_restart(
+    hass: HomeAssistant,
+    *,
+    role_filter: str | None = None,
+    notify: bool = True,
+) -> dict[str, Any]:
+    """Restart UniFi devices in order: gateway → switch → AP.
 
-    Returns a summary of what was requested.
+    role_filter limits to a single role. Returns a summary.
     """
     devices = _build_device_list(hass)
     by_role: dict[str, list[dict[str, Any]]] = {r: [] for r in RESTART_ORDER}
     for d in devices:
-        if d.get("can_restart") and d.get("restart_entity_id"):
-            by_role.setdefault(d["role"], []).append(d)
+        if not (d.get("can_restart") and d.get("restart_entity_id")):
+            continue
+        if role_filter and d.get("role") != role_filter:
+            continue
+        by_role.setdefault(d["role"], []).append(d)
 
+    order = (role_filter,) if role_filter else RESTART_ORDER
     results: list[dict[str, Any]] = []
-    for idx, role in enumerate(RESTART_ORDER):
+
+    if notify:
+        persistent_notification.async_create(
+            hass,
+            "Ordered UniFi restart started"
+            + (f" (role: {role_filter})" if role_filter else "")
+            + ".",
+            title="UniFi Mgmt",
+            notification_id=f"{DOMAIN}_restart_all",
+        )
+
+    for idx, role in enumerate(order):
         group = by_role.get(role) or []
         if not group:
             continue
@@ -243,28 +331,42 @@ async def async_ordered_restart(hass: HomeAssistant) -> dict[str, Any]:
                         "error": str(err),
                     }
                 )
-            # Pause between devices in the same tier
             if i < len(group) - 1:
                 await asyncio.sleep(DELAY_BETWEEN_DEVICES)
-        # Pause between role tiers
-        if idx < len(RESTART_ORDER) - 1 and any(
-            by_role.get(r) for r in RESTART_ORDER[idx + 1 :]
-        ):
+        remaining = any(by_role.get(r) for r in order[idx + 1 :])
+        if remaining:
             await asyncio.sleep(DELAY_BETWEEN_ROLES)
 
-    # Record that an ordered run happened
     try:
         mgr = await async_get_schedule_manager(hass)
         await mgr.async_mark_ran()
     except Exception:  # noqa: BLE001
         _LOGGER.debug("Could not mark ordered restart as ran", exc_info=True)
 
-    return {
+    restarted = len([r for r in results if r["status"] == "restart_requested"])
+    failed = len([r for r in results if r["status"] == "failed"])
+    summary = {
         "status": "completed",
-        "restarted": len([r for r in results if r["status"] == "restart_requested"]),
-        "failed": len([r for r in results if r["status"] == "failed"]),
+        "role_filter": role_filter,
+        "restarted": restarted,
+        "failed": failed,
         "results": results,
     }
+
+    if notify:
+        msg = f"Ordered restart finished: {restarted} requested"
+        if failed:
+            msg += f", {failed} failed"
+        if role_filter:
+            msg += f" (role: {role_filter})"
+        persistent_notification.async_create(
+            hass,
+            msg + ".",
+            title="UniFi Mgmt",
+            notification_id=f"{DOMAIN}_restart_all",
+        )
+
+    return summary
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_DEVICES})
@@ -336,7 +438,13 @@ async def websocket_restart_device(
     )
 
 
-@websocket_api.websocket_command({vol.Required("type"): WS_RESTART_ALL})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_RESTART_ALL,
+        vol.Optional("role"): vol.In(list(RESTART_ORDER)),
+        vol.Optional("notify", default=True): bool,
+    }
+)
 @websocket_api.require_admin
 @websocket_api.async_response
 async def websocket_restart_all(
@@ -344,8 +452,7 @@ async def websocket_restart_all(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Restart all UniFi network devices in order: gateway → switches → APs."""
-    # Prevent overlapping bulk restarts
+    """Restart UniFi network devices in order (optionally one role)."""
     running = hass.data.setdefault(DOMAIN, {}).get("restart_all_running")
     if running:
         connection.send_error(
@@ -357,7 +464,11 @@ async def websocket_restart_all(
 
     hass.data[DOMAIN]["restart_all_running"] = True
     try:
-        summary = await async_ordered_restart(hass)
+        summary = await async_ordered_restart(
+            hass,
+            role_filter=msg.get("role"),
+            notify=msg.get("notify", True),
+        )
         connection.send_result(msg["id"], summary)
     except Exception as err:  # noqa: BLE001
         _LOGGER.exception("Ordered restart failed")

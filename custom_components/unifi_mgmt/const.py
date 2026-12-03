@@ -42,3 +42,10 @@ FREQ_OFF = "off"
 FREQ_WEEKLY = "weekly"
 FREQ_MONTHLY = "monthly"
 FREQ_YEARLY = "yearly"
+
+# Services
+SERVICE_RESTART_DEVICE = "restart_device"
+SERVICE_RESTART_ALL = "restart_all"
+ATTR_DEVICE_ID = "device_id"
+ATTR_ROLE = "role"
+ATTR_NOTIFY = "notify"
