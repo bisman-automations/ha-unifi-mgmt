@@ -1273,6 +1273,9 @@ class UnifiMgmtPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host { display:block; padding:16px; font-family: var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif); color: var(--primary-text-color); background: var(--primary-background-color); min-height:100%; box-sizing:border-box; }
+        /* Title and tabs stay put while the page scrolls under them. */
+        .top { position:sticky; top:0; z-index:5; margin:-16px -16px 16px; padding:16px 16px 0; background: var(--primary-background-color); }
+        .top .tabs { margin-bottom:0; }
         .header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:16px; }
         h1 { margin:0; font-size:1.5rem; font-weight:500; }
         .stats { color: var(--secondary-text-color); font-size:0.9rem; }
@@ -1417,10 +1420,14 @@ class UnifiMgmtPanel extends HTMLElement {
           .tab { padding:10px 10px; font-size:0.9rem; }
           .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .tile-value { font-size:1rem; }
+          .top .header { gap:4px 10px; margin-bottom:6px; }
+          .top h1 { font-size:1.25rem; }
+          .top .stats { font-size:0.8rem; }
           .net-grid { grid-template-columns: 1fr; }
         }
       </style>
 
+      <div class="top">
       <div class="header">
         <h1>UniFi Mgmt</h1>
         <span class="stats">${onlineCount} online · ${total} devices${offline ? ` · ${offline} offline` : ""}</span>
@@ -1442,6 +1449,7 @@ class UnifiMgmtPanel extends HTMLElement {
         }</button>
         <button class="tab ${this._tab === "network" ? "active" : ""}" role="tab" aria-selected="${this._tab === "network"}" data-tab="network">Network</button>
         <button class="tab ${this._tab === "config" ? "active" : ""}" role="tab" aria-selected="${this._tab === "config"}" data-tab="config">Configuration</button>
+      </div>
       </div>
 
       ${this._renderProgress()}

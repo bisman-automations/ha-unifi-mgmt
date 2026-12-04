@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The title and tabs stay at the top of the page while you scroll.
 - The tabs scroll sideways on a phone instead of squeezing their names onto
   two lines.
 
