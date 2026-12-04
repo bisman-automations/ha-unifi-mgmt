@@ -140,7 +140,13 @@ def _is_virtual_device(device: dr.DeviceEntry) -> bool:
 
 
 def _is_network_device(device: dr.DeviceEntry) -> bool:
-    """Prefer UniFi Network hardware over clients and virtual entries."""
+    """True for UniFi Network hardware, false for clients and virtual entries.
+
+    The UniFi integration registers its hardware with Ubiquiti as the
+    manufacturer and a model. Clients (a light switch, a phone) get only a
+    MAC and the vendor from it, so the device name is never trusted: a
+    client called "Front Light Switch" is not a UniFi switch.
+    """
     if _is_virtual_device(device):
         return False
     manufacturer = (device.manufacturer or "").lower()
@@ -150,26 +156,7 @@ def _is_network_device(device: dr.DeviceEntry) -> bool:
         if domain == "unifi":
             return True
     model = (device.model or "").strip()
-    if model and model.lower() not in ("", "none", "unknown"):
-        return True
-    name = (device.name_by_user or device.name or "").lower()
-    tokens = (
-        "udm",
-        "udr",
-        "uxg",
-        "usg",
-        "usw",
-        "uap",
-        "u6",
-        "u7",
-        "dream machine",
-        "dream router",
-        "access point",
-        "switch",
-        "gateway",
-        "cloud gateway",
-    )
-    return any(t in name for t in tokens)
+    return bool(model) and model.lower() not in ("none", "unknown")
 
 
 def _find_restart_buttons(

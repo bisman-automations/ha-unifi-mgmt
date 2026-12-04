@@ -45,6 +45,9 @@ kept stable: anything renamed or removed later comes with a major version.
   changing the frequency no longer clears what you typed in the other fields.
 - **Saving the restart order** no longer says "saved" when the save failed, and
   no longer resets the site filter, Updates filter and Compact view.
+- **Network clients no longer show up as UniFi hardware** just because their
+  name sounds like it. A smart light switch on your Wi-Fi called "Front Light
+  Switch" isn't listed as a UniFi switch any more.
 - The page works in private windows and browsers that block storage.
 - Fewer state changes reach the gateway offline alert: only a device tracker
   leaving home is looked at.

@@ -73,6 +73,21 @@ async def test_lists_only_unifi_devices(hass: HomeAssistant, unifi) -> None:
     assert all(d["can_restart"] for d in devices)
 
 
+async def test_clients_named_like_hardware_are_not_listed(
+    hass: HomeAssistant, unifi
+) -> None:
+    """A UniFi client called "... Light Switch" is not a UniFi switch."""
+    entry, _made = unifi
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:00:00:99")},
+        manufacturer="Lutron Electronics",
+        name="Front Light Switch",
+    )
+    devices = panel._build_device_list(hass)
+    assert sorted(d["name"] for d in devices) == ["Hall AP", "Office Switch"]
+
+
 async def test_ip_from_tracker_with_same_mac(hass: HomeAssistant, unifi) -> None:
     """A tracker that isn't on the device still gives it its IP, by MAC."""
     hass.states.async_set(
