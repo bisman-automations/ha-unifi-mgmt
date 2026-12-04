@@ -25,7 +25,7 @@
     },
     "restart_all": {
       "name": "Ordered restart",
-      "description": "Restarts UniFi network devices in order: gateways, then switches, then access points, pausing between devices and between kinds.",
+      "description": "Restarts UniFi network devices in order: gateways, then switches, then access points. Waits for each device to come back online, if that's switched on, and pauses between devices and between kinds.",
       "fields": {
         "role": {
           "name": "Only this kind",
@@ -40,6 +40,116 @@
     "cancel_restart": {
       "name": "Cancel ordered restart",
       "description": "Stops the ordered restart that's running after the device it's on."
+    },
+    "update_all": {
+      "name": "Ordered firmware update",
+      "description": "Installs the available firmware updates in order: gateways, then switches, then access points, one device at a time. Waits for each device to come back online, if that's switched on.",
+      "fields": {
+        "role": {
+          "name": "Only this kind",
+          "description": "Update only gateways, switches, access points or other devices. Leave empty for all of them."
+        },
+        "notify": {
+          "name": "Notify when done",
+          "description": "Show a notification when the ordered update starts and ends."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "next_restart": {
+        "name": "Next scheduled restart",
+        "state_attributes": {
+          "frequency": {
+            "name": "Frequency"
+          },
+          "last_run": {
+            "name": "Last run"
+          }
+        }
+      },
+      "last_run": {
+        "name": "Last ordered run",
+        "state": {
+          "completed": "Completed",
+          "cancelled": "Cancelled",
+          "stopped": "Stopped"
+        },
+        "state_attributes": {
+          "kind": {
+            "name": "Kind",
+            "state": {
+              "restart": "Restart",
+              "update": "Update"
+            }
+          },
+          "source": {
+            "name": "Started by",
+            "state": {
+              "manual": "Manual",
+              "schedule": "Schedule"
+            }
+          },
+          "started_at": {
+            "name": "Started"
+          },
+          "finished_at": {
+            "name": "Finished"
+          },
+          "role_filter": {
+            "name": "Only this kind"
+          },
+          "requested": {
+            "name": "Requested"
+          },
+          "failed": {
+            "name": "Failed"
+          },
+          "skipped": {
+            "name": "Skipped"
+          },
+          "stopped_reason": {
+            "name": "Why it stopped"
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "running": {
+        "name": "Ordered run",
+        "state_attributes": {
+          "kind": {
+            "name": "Kind",
+            "state": {
+              "restart": "Restart",
+              "update": "Update"
+            }
+          },
+          "phase": {
+            "name": "Phase"
+          },
+          "device": {
+            "name": "Device"
+          },
+          "step": {
+            "name": "Step"
+          },
+          "total": {
+            "name": "Total"
+          }
+        }
+      }
+    }
+  },
+  "issues": {
+    "no_restart_button": {
+      "title": "Some UniFi devices can't be restarted",
+      "description": "UniFi Mgmt can't restart these devices because they have no Restart button in Home Assistant: {devices}.\n\nThe UniFi Network integration only adds Restart buttons when the UniFi account it uses is an administrator, and a button that's disabled doesn't count. Give the account admin rights or turn the button back on, or exclude the device on the UniFi Mgmt page if you don't want it restarted. This goes away by itself once every listed device can be restarted."
+    },
+    "scheduled_run_problem": {
+      "title": "The scheduled UniFi restart didn't finish",
+      "description": "The scheduled ordered restart that started at {when} didn't finish cleanly. {detail}\n\nCheck the device on the UniFi Mgmt page. This goes away by itself after the next scheduled restart finishes cleanly."
     }
   }
 }

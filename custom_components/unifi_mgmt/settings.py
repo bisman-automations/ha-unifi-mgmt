@@ -10,6 +10,7 @@ from homeassistant.helpers.storage import Store
 from .const import (
     DEFAULT_DELAY_BETWEEN_DEVICES,
     DEFAULT_DELAY_BETWEEN_ROLES,
+    DEFAULT_ONLINE_TIMEOUT,
     DOMAIN,
     SETTINGS_STORAGE_KEY,
     SETTINGS_STORAGE_VERSION,
@@ -25,6 +26,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "device_delays": {},  # device_id -> extra seconds after that device
     "restart_mode": "auto",  # auto | soft | hard
     "hide_virtual": True,
+    # Wait until each device is back online before going on (ordered runs).
+    "wait_for_online": True,
+    "online_timeout": DEFAULT_ONLINE_TIMEOUT,  # seconds before the run stops
+    # A notify action (e.g. "mobile_app_phone") that also gets run results
+    # and the gateway offline alert. Empty: Home Assistant notifications only.
+    "notify_target": "",
+    # Skip access points with more than this many clients. 0: never skip.
+    "skip_busy_clients": 0,
 }
 
 
@@ -101,6 +110,22 @@ class SettingsManager:
     def hide_virtual(self) -> bool:
         return bool(self._data.get("hide_virtual", True))
 
+    @property
+    def wait_for_online(self) -> bool:
+        return bool(self._data.get("wait_for_online", True))
+
+    @property
+    def online_timeout(self) -> int:
+        return int(self._data.get("online_timeout", DEFAULT_ONLINE_TIMEOUT))
+
+    @property
+    def notify_target(self) -> str:
+        return str(self._data.get("notify_target") or "")
+
+    @property
+    def skip_busy_clients(self) -> int:
+        return int(self._data.get("skip_busy_clients", 0) or 0)
+
     async def async_update(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Apply updates and persist."""
         if "delay_between_devices" in updates:
@@ -141,8 +166,30 @@ class SettingsManager:
             self._data["restart_mode"] = mode
         if "hide_virtual" in updates:
             self._data["hide_virtual"] = bool(updates["hide_virtual"])
+        if "wait_for_online" in updates:
+            self._data["wait_for_online"] = bool(updates["wait_for_online"])
+        if "online_timeout" in updates:
+            self._data["online_timeout"] = max(
+                30, min(1800, int(updates["online_timeout"]))
+            )
+        if "notify_target" in updates:
+            self._data["notify_target"] = normalize_notify_target(
+                updates["notify_target"]
+            )
+        if "skip_busy_clients" in updates:
+            self._data["skip_busy_clients"] = max(
+                0, min(1000, int(updates["skip_busy_clients"] or 0))
+            )
         await self._store.async_save(self._data)
         return self.data
+
+
+def normalize_notify_target(value: Any) -> str:
+    """A notify action name without its domain: "notify.phone" -> "phone"."""
+    target = str(value or "").strip()
+    if target.startswith("notify."):
+        target = target[len("notify.") :]
+    return target
 
 
 async def async_get_settings_manager(hass: HomeAssistant) -> SettingsManager:

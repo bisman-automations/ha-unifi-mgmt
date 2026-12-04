@@ -23,9 +23,11 @@ PAGE = "scripts/panel-preview/index.html"
 # (file, query, width, height)
 SHOTS = [
     ("panel-devices.png", "?tab=devices", 1280, 900),
-    ("panel-config.png", "?tab=config", 1280, 1100),
+    ("panel-connected.png", "?tab=connected", 1280, 700),
+    ("panel-config.png", "?tab=config", 1400, 1300),
     ("panel-progress.png", "?tab=devices&run=1", 1280, 700),
     ("panel-phone.png", "?tab=devices", 390, 1100),
+    ("panel-connected-phone.png", "?tab=connected", 390, 900),
 ]
 
 

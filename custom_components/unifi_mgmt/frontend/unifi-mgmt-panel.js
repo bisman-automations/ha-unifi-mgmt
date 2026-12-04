@@ -47,11 +47,19 @@ class UnifiMgmtPanel extends HTMLElement {
     this._updateOnly = false;
     this._compact = readStore("unifi_mgmt_compact") === "1";
     this._dragIndex = null;
-    // "devices" or "config"; remembered on this browser.
-    this._tab = readStore("unifi_mgmt_tab") === "config" ? "config" : "devices";
+    // "devices", "connected" or "config"; remembered on this browser.
+    const savedTab = readStore("unifi_mgmt_tab");
+    this._tab = ["config", "connected"].includes(savedTab) ? savedTab : "devices";
+    // Connected devices tab: everything else on the UniFi network
+    this._clients = null;
+    this._clientsLoading = false;
+    this._clientFilter = "";
+    this._clientOnlineOnly = true;
     this._toastMsg = null;
     this._toastTimer = null;
     this._progressHidden = false;
+    // notify actions the settings can send results to
+    this._notifyServices = [];
   }
 
   // A short message at the bottom of the page. Errors stay longer.
@@ -70,9 +78,72 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   _setTab(tab) {
-    this._tab = tab === "config" ? "config" : "devices";
+    this._tab = ["config", "connected"].includes(tab) ? tab : "devices";
     writeStore("unifi_mgmt_tab", this._tab);
     this._render();
+    if (this._tab === "connected") this._loadClients();
+  }
+
+  async _loadClients() {
+    if (!this._hass || this._clientsLoading) return;
+    this._clientsLoading = true;
+    this._render();
+    try {
+      const result = await this._ws("unifi_mgmt/panel/clients", {}, 20000);
+      this._clients = result.clients || [];
+    } catch (err) {
+      this._fail(err);
+      this._clients = this._clients || [];
+    } finally {
+      this._clientsLoading = false;
+      this._render();
+    }
+  }
+
+  _renderConnectedTab() {
+    const all = this._clients || [];
+    const online = all.filter((c) => c.online).length;
+    const f = this._clientFilter.trim().toLowerCase();
+    const shown = all.filter((c) => {
+      if (this._clientOnlineOnly && !c.online) return false;
+      if (!f) return true;
+      return [c.name, c.ip, c.mac, c.connected_to, c.essid, c.manufacturer]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(f));
+    });
+    const where = (c) =>
+      !c.online ? "—" : c.connected_to ? c.connected_to : c.wired ? "Wired" : "—";
+    const rows = shown
+      .map(
+        (c) => `<div class="client-row ${c.online ? "" : "off"}">
+          <div class="client-main">
+            <div class="client-name">${
+              c.device_id
+                ? `<a class="device-link plain" href="/config/devices/device/${this._escape(c.device_id)}" target="_top">${this._escape(c.name)}</a>`
+                : this._escape(c.name)
+            }</div>
+            <div class="client-sub">${this._escape(c.manufacturer || "")}${c.manufacturer ? " · " : ""}${this._escape(c.mac)}</div>
+          </div>
+          <div class="client-cell"><span class="muted">IP</span>${this._escape(c.ip || "—")}</div>
+          <div class="client-cell"><span class="muted">On</span>${this._escape(where(c))}${c.essid ? ` · ${this._escape(c.essid)}` : ""}</div>
+          <div class="client-cell">${c.online ? `<span class="badge online">Online</span>` : `<span class="badge unknown">Away</span>`}${c.guest ? ` <span class="badge unknown">Guest</span>` : ""}</div>
+        </div>`
+      )
+      .join("");
+    return `
+      <div class="toolbar">
+        <input type="search" placeholder="Filter by name, IP, MAC, access point or network…" value="${this._escape(this._clientFilter)}" id="client-filter" />
+        <button class="toggle ${this._clientOnlineOnly ? "active" : ""}" id="client-online">Online only</button>
+        <button class="refresh" id="client-refresh">Refresh</button>
+      </div>
+      <div class="order-hint">${online} online · ${all.length} known to UniFi. Your gateway, switches and access points are on the UniFi devices tab.</div>
+      ${
+        this._clients === null || (this._clientsLoading && !all.length)
+          ? `<div class="loading">Loading connected devices…</div>`
+          : shown.length
+          ? `<div class="client-list">${rows}</div>`
+          : `<div class="empty">${all.length ? "Nothing matches the filter." : "The UniFi integration isn't tracking any clients."}</div>`
+      }`;
   }
 
   set hass(hass) {
@@ -191,22 +262,26 @@ class UnifiMgmtPanel extends HTMLElement {
     const total = p.total || 0;
     const name = p.current_name || "";
     const role = p.current_role || "";
+    const updating = p.kind === "update";
+    const noun = updating ? "update" : "restart";
     if (p.phase === "waiting_tier") {
       return `Waiting ${p.wait_seconds || "…"}s before next tier… (${idx}/${total})`;
     }
     if (p.phase === "waiting_device") {
       return `Waiting ${p.wait_seconds || "…"}s before next device… (${idx}/${total})`;
     }
-    if (p.phase === "restarting" && name) {
-      return `Restarting ${name}${role ? ` (${role})` : ""} — ${idx}/${total}`;
+    if (p.phase === "waiting_online" && name) {
+      return `Waiting for ${name} to come back online (up to ${p.wait_seconds || "…"}s) — ${idx}/${total}`;
+    }
+    if ((p.phase === "restarting" || p.phase === "updating") && name) {
+      return `${updating ? "Updating" : "Restarting"} ${name}${role ? ` (${role})` : ""} — ${idx}/${total}`;
     }
     if (p.phase === "starting") {
-      return `Starting ordered restart… 0/${total}`;
+      return `Starting ordered ${noun}… 0/${total}`;
     }
-    return `Ordered restart in progress… ${idx}/${total}`;
+    return `Ordered ${noun} in progress… ${idx}/${total}`;
   }
 
-  
   _siteList() {
     const sites = new Set();
     for (const d of this._devices) {
@@ -397,6 +472,7 @@ class UnifiMgmtPanel extends HTMLElement {
       this._loadSchedule(),
       this._loadSettings(),
       this._loadHistory(),
+      this._tab === "connected" ? this._loadClients() : null,
     ]);
     this._loading = false;
     this._render();
@@ -484,6 +560,7 @@ class UnifiMgmtPanel extends HTMLElement {
   async _loadSettings() {
     try {
       const result = await this._ws("unifi_mgmt/panel/settings");
+      this._notifyServices = result.notify_services || [];
       this._settings = result.settings || {
         delay_between_devices: 5,
         delay_between_roles: 30,
@@ -524,8 +601,14 @@ class UnifiMgmtPanel extends HTMLElement {
     }
   }
 
-  async _restartAll(role = null) {
+  _restartAll(role = null) {
+    return this._runAll("restart", role);
+  }
+
+  // An ordered restart or firmware update, optionally one role only.
+  async _runAll(kind, role = null) {
     if (!this._hass || this._restartAllRunning) return;
+    const updating = kind === "update";
     const label = role
       ? role === "ap"
         ? "access points"
@@ -534,35 +617,48 @@ class UnifiMgmtPanel extends HTMLElement {
         : role === "gateway"
         ? "gateways"
         : role
+      : updating
+      ? "every device with an update (gateway → switch → AP)"
       : "all UniFi devices (gateway → switch → AP)";
-    if (!window.confirm(`Restart ${label}?\n\nNetwork connectivity may drop briefly.`)) {
+    const question = updating
+      ? `Install firmware updates on ${label}?\n\nOne device at a time. Each restarts when its update is done.`
+      : `Restart ${label}?\n\nNetwork connectivity may drop briefly.`;
+    if (!window.confirm(question)) {
       return;
     }
     this._restartAllRunning = true;
     this._progressHidden = false;
-    this._progress = { running: true, phase: "starting", index: 0, total: 0, started_at: new Date().toISOString() };
+    this._progress = { running: true, kind, phase: "starting", index: 0, total: 0, started_at: new Date().toISOString() };
     this._render();
     this._startProgressWatch();
+    const noun = updating ? "update" : "restart";
     try {
       const payload = { notify: true };
       if (role) payload.role = role;
-      // Long timeout: many devices + inter-tier delays
-      const result = await this._ws("unifi_mgmt/panel/restart_all", payload, 600000);
-      const cancelled = result.status === "cancelled";
+      // Long timeout: many devices, waiting for each to come back, tier delays
+      const result = await this._ws(`unifi_mgmt/panel/${noun}_all`, payload, 3600000);
+      const ended = result.status === "cancelled" ? "cancelled" : result.status === "stopped" ? "stopped" : "finished";
       this._toast(
-        `Ordered restart ${cancelled ? "cancelled" : "finished"}: ${result.restarted || 0} requested` +
-          (result.failed ? `, ${result.failed} failed` : "")
+        result.status === "stopped"
+          ? `Ordered ${noun} stopped: ${result.stopped_reason || "a device didn't come back"}`
+          : `Ordered ${noun} ${ended}: ${result.restarted || 0} requested` +
+              (result.failed ? `, ${result.failed} failed` : "") +
+              (result.skipped ? `, ${result.skipped} skipped` : ""),
+        result.status === "stopped" || result.failed ? "error" : "info"
       );
       // The server's own final progress (with its times) wins when it came first.
       if (!this._progress || this._progress.running) {
+        const requested = ["restart_requested", "update_requested"];
         this._progress = {
           running: false,
-          phase: cancelled ? "cancelled" : "done",
+          kind,
+          phase: result.status === "completed" ? "done" : result.status,
           index: result.restarted || 0,
           total: (result.restarted || 0) + (result.failed || 0),
           started_at: result.started_at,
           finished_at: result.finished_at,
-          completed: (result.results || []).filter((r) => r.status === "restart_requested"),
+          stopped_reason: result.stopped_reason,
+          completed: (result.results || []).filter((r) => requested.includes(r.status)),
           failed: (result.results || []).filter((r) => r.status === "failed"),
         };
       }
@@ -584,6 +680,18 @@ class UnifiMgmtPanel extends HTMLElement {
         this._stopProgressWatch();
       }
       this._render();
+    }
+  }
+
+  async _powerCycle(deviceId, entityId, portName) {
+    if (!window.confirm(`Power-cycle ${portName}?\n\nWhatever is plugged into it loses power for a few seconds.`)) {
+      return;
+    }
+    try {
+      await this._ws("unifi_mgmt/panel/power_cycle_port", { device_id: deviceId, entity_id: entityId });
+      this._toast(`${portName} power-cycled`);
+    } catch (err) {
+      this._fail(err);
     }
   }
 
@@ -641,6 +749,8 @@ class UnifiMgmtPanel extends HTMLElement {
               ? "RESTART"
               : p.status === "skipped_offline"
               ? "SKIP offline"
+              : p.status === "skipped_busy"
+              ? `SKIP busy (${p.note || "clients"})`
               : p.status === "excluded"
               ? "EXCLUDED"
               : p.status === "no_button"
@@ -651,7 +761,9 @@ class UnifiMgmtPanel extends HTMLElement {
         .join("\n");
       window.alert(
         `Dry-run (${result.will_restart ?? "?"} will restart / ${result.count || 0} in plan)\n` +
-          `Mode: ${result.restart_mode || "auto"} · Skip offline: ${result.skip_offline}\n` +
+          `Mode: ${result.restart_mode || "auto"} · Skip offline: ${result.skip_offline}` +
+          (result.skip_busy_clients ? ` · Skip APs over ${result.skip_busy_clients} clients` : "") +
+          `\nWait until back online: ${result.wait_for_online ? `on (up to ${result.online_timeout}s)` : "off"}\n` +
           `Delays: ${result.delay_between_devices}s / ${result.delay_between_roles}s\n\n` +
           (lines || "(none)")
       );
@@ -667,6 +779,7 @@ class UnifiMgmtPanel extends HTMLElement {
     try {
       const result = await this._ws("unifi_mgmt/panel/settings/set", partial);
       this._settings = result.settings || this._settings;
+      if (result.notify_services) this._notifyServices = result.notify_services;
       this._settingsDraft = null;
       this._toast(done);
       return true;
@@ -804,6 +917,10 @@ class UnifiMgmtPanel extends HTMLElement {
     return this._devices.filter((d) => d.role === role && d.can_restart).length;
   }
 
+  _updatable() {
+    return this._devices.filter((d) => d.update_available && d.update_entity_id).length;
+  }
+
   _offlineCount() {
     return this._devices.filter((d) => d.online === false).length;
   }
@@ -880,6 +997,30 @@ class UnifiMgmtPanel extends HTMLElement {
           <span class="muted">seconds</span>
         </div>
         <div class="schedule-row">
+          <label>Wait until back online</label>
+          <select id="set-wait-online">
+            <option value="true" ${settings.wait_for_online !== false ? "selected" : ""}>On</option>
+            <option value="false" ${settings.wait_for_online === false ? "selected" : ""}>Off</option>
+          </select>
+          <span class="muted">give up after</span>
+          <input type="number" id="set-online-timeout" min="30" max="1800" value="${settings.online_timeout || 300}" style="width:5rem" />
+          <span class="muted">seconds, and stop the run</span>
+        </div>
+        <div class="schedule-row">
+          <label>Skip busy access points</label>
+          <input type="number" id="set-busy" min="0" max="1000" value="${settings.skip_busy_clients || 0}" style="width:5rem" />
+          <span class="muted">skip an access point with more clients than this (0: never)</span>
+        </div>
+        <div class="schedule-row">
+          <label>Also send results to</label>
+          <select id="set-notify-target">
+            <option value="" ${!settings.notify_target ? "selected" : ""}>Home Assistant only</option>
+            ${[...new Set([...(this._notifyServices || []), ...(settings.notify_target ? [settings.notify_target] : [])])]
+              .map((n) => `<option value="${this._escape(n)}" ${settings.notify_target === n ? "selected" : ""}>notify.${this._escape(n)}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <div class="schedule-row">
           <label>Gateway offline alert</label>
           <select id="set-gw-notify">
             <option value="true" ${settings.gateway_offline_notify !== false ? "selected" : ""}>On</option>
@@ -898,7 +1039,7 @@ class UnifiMgmtPanel extends HTMLElement {
           <select id="set-restart-mode">
             <option value="auto" ${ (settings.restart_mode || "auto") === "auto" ? "selected" : ""}>Auto</option>
             <option value="soft" ${settings.restart_mode === "soft" ? "selected" : ""}>Soft</option>
-            <option value="hard" ${settings.restart_mode === "hard" ? "selected" : ""}>Hard / power cycle</option>
+            <option value="hard" ${settings.restart_mode === "hard" ? "selected" : ""}>Hard</option>
           </select>
         </div>
         <div class="schedule-row">
@@ -1022,6 +1163,29 @@ class UnifiMgmtPanel extends HTMLElement {
         .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); max-width:min(560px, calc(100vw - 32px)); padding:12px 16px; border-radius:10px; background: var(--primary-text-color); color: var(--primary-background-color); box-shadow:0 4px 16px rgba(0,0,0,0.25); font-size:0.9rem; z-index:10; }
         .toast.bad { background: var(--error-color, #db4437); color:#fff; }
         @media (max-width: 600px) { .schedule-row label { min-width:100%; } .grid { grid-template-columns: 1fr; } }
+        .client-list { display:flex; flex-direction:column; background: var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; overflow:hidden; }
+        .client-row { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1.6fr) 9.5rem; gap:8px 16px; align-items:center; padding:10px 16px; border-top:1px solid var(--divider-color); font-size:0.9rem; }
+        .client-row:first-child { border-top:none; }
+        .client-row.off { opacity:0.6; }
+        .client-name { font-weight:500; word-break:break-word; }
+        .client-sub { color: var(--secondary-text-color); font-size:0.8rem; word-break:break-all; }
+        .client-cell { min-width:0; overflow-wrap:anywhere; }
+        .client-cell .muted { display:none; }
+        .client-cell:last-child { text-align:right; }
+        a.device-link.plain { color: inherit; font-size:inherit; }
+        @media (max-width: 700px) {
+          .client-row { grid-template-columns: 1fr auto; }
+          .client-main { grid-column: 1 / 2; }
+          .client-cell { grid-column: 1 / 2; font-size:0.85rem; }
+          .client-cell .muted { display:inline; }
+          .client-cell:last-child { grid-column: 2 / 3; grid-row: 1 / 2; }
+        }
+        details.poe { font-size:0.85rem; }
+        details.poe summary { cursor:pointer; color: var(--secondary-text-color); }
+        .poe-list { display:flex; flex-direction:column; gap:4px; margin-top:6px; }
+        .poe-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        button.role-btn.small { padding:4px 10px; font-size:0.8rem; }
+        .progress-card.stopped .progress-fill { background: var(--error-color, #ff453a); }
         .hist-title { font-weight:500; margin-bottom:6px; font-size:0.9rem; }
         .hist-row { display:grid; grid-template-columns: 1.4fr 0.6fr 0.8fr; gap:8px; font-size:0.8rem; color: var(--secondary-text-color); padding:2px 0; }
       </style>
@@ -1041,7 +1205,10 @@ class UnifiMgmtPanel extends HTMLElement {
       </div>
 
       <div class="tabs" role="tablist">
-        <button class="tab ${this._tab === "devices" ? "active" : ""}" role="tab" aria-selected="${this._tab === "devices"}" data-tab="devices">Devices</button>
+        <button class="tab ${this._tab === "devices" ? "active" : ""}" role="tab" aria-selected="${this._tab === "devices"}" data-tab="devices">UniFi devices</button>
+        <button class="tab ${this._tab === "connected" ? "active" : ""}" role="tab" aria-selected="${this._tab === "connected"}" data-tab="connected">Connected${
+          this._clients ? ` (${this._clients.filter((c) => c.online).length})` : ""
+        }</button>
         <button class="tab ${this._tab === "config" ? "active" : ""}" role="tab" aria-selected="${this._tab === "config"}" data-tab="config">Configuration</button>
       </div>
 
@@ -1050,6 +1217,8 @@ class UnifiMgmtPanel extends HTMLElement {
       ${
         this._tab === "config"
           ? `${this._renderSchedule()}${this._renderOrderEditor()}${this._renderHistory()}`
+          : this._tab === "connected"
+          ? this._renderConnectedTab()
           : this._renderDevicesTab(devices, { onlineCount, total, offline, restartable, g, s, a, delayDev, delayRole })
       }
       ${this._toastMsg ? `<div class="toast ${this._toastMsg.kind === "error" ? "bad" : ""}" role="status">${this._escape(this._toastMsg.text)}</div>` : ""}
@@ -1069,6 +1238,22 @@ class UnifiMgmtPanel extends HTMLElement {
         }
       });
     }
+    const clientFilterEl = this.shadowRoot.getElementById("client-filter");
+    if (clientFilterEl) {
+      clientFilterEl.addEventListener("input", (e) => {
+        this._clientFilter = e.target.value;
+        this._render();
+        const again = this.shadowRoot.getElementById("client-filter");
+        if (again) {
+          again.focus();
+          again.setSelectionRange(this._clientFilter.length, this._clientFilter.length);
+        }
+      });
+    }
+    const clientOnlineEl = this.shadowRoot.getElementById("client-online");
+    if (clientOnlineEl) clientOnlineEl.addEventListener("click", () => { this._clientOnlineOnly = !this._clientOnlineOnly; this._render(); });
+    const clientRefreshEl = this.shadowRoot.getElementById("client-refresh");
+    if (clientRefreshEl) clientRefreshEl.addEventListener("click", () => this._loadClients());
     const sortEl = this.shadowRoot.getElementById("sort");
     if (sortEl) sortEl.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
     const offlineEl = this.shadowRoot.getElementById("offline-only");
@@ -1134,6 +1319,13 @@ class UnifiMgmtPanel extends HTMLElement {
         this._moveOrder(idx, delta);
       });
     });
+    const updateAllEl = this.shadowRoot.getElementById("update-all");
+    if (updateAllEl) updateAllEl.addEventListener("click", () => this._runAll("update", null));
+    this.shadowRoot.querySelectorAll("button[data-poe-entity]").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        this._powerCycle(btn.getAttribute("data-poe-device"), btn.getAttribute("data-poe-entity"), btn.getAttribute("data-poe-name"))
+      );
+    });
     const dryRunEl = this.shadowRoot.getElementById("dry-run");
     if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
     const exportEl = this.shadowRoot.getElementById("export-csv");
@@ -1182,19 +1374,23 @@ class UnifiMgmtPanel extends HTMLElement {
   _renderProgress() {
     const p = this._progress;
     if (!p) return "";
-    const ended = !p.running && (p.phase === "done" || p.phase === "cancelled");
+    const ended = !p.running && ["done", "cancelled", "stopped"].includes(p.phase);
     if (!p.running && !ended) return "";
     if (ended && this._progressHidden) return "";
     const done = (p.completed || []).length;
     const failed = (p.failed || []).length;
+    const noun = p.kind === "update" ? "update" : "restart";
+    const endWord = p.phase === "cancelled" ? "Cancelled" : p.phase === "stopped" ? "Stopped" : "Finished";
     const title = p.running
-      ? this._progressLabel() || "Ordered restart in progress…"
-      : `${p.phase === "cancelled" ? "Cancelled" : "Finished"}: ${done} requested` + (failed ? `, ${failed} failed` : "");
+      ? this._progressLabel() || `Ordered ${noun} in progress…`
+      : p.phase === "stopped"
+      ? `Stopped: ${p.stopped_reason || "a device didn't come back online"}`
+      : `${endWord}: ${done} requested` + (failed ? `, ${failed} failed` : "");
     const when = p.running
       ? p.started_at ? `Started ${this._formatWhen(p.started_at)}` : ""
-      : p.finished_at ? `${p.phase === "cancelled" ? "Cancelled" : "Finished"} ${this._formatWhen(p.finished_at)}` : "";
+      : p.finished_at ? `${endWord} ${this._formatWhen(p.finished_at)}` : "";
     const pct = p.total ? Math.min(100, Math.round((100 * (p.index || 0)) / (p.total || 1))) : p.running ? 5 : 100;
-    return `<div class="progress-card ${p.phase === "cancelled" ? "cancelled" : ""}">
+    return `<div class="progress-card ${p.phase === "cancelled" || p.phase === "stopped" ? p.phase : ""}">
         <div class="progress-head">
           <div class="progress-title">${this._escape(title)}</div>
           ${ended ? `<button class="link" id="progress-hide">Hide</button>` : ""}
@@ -1212,11 +1408,13 @@ class UnifiMgmtPanel extends HTMLElement {
   _renderHistory() {
     const rows = (this._history || []).slice(0, 8).map(
       (h) => `<div class="hist-row"><span>${this._escape(this._formatWhen(h.at))}</span><span>${
-        h.role_filter ? this._escape(h.role_filter) : "all"
-      }</span><span>${h.restarted || 0} ok${h.failed ? ` / ${h.failed} fail` : ""}${h.status === "cancelled" ? " · cancelled" : ""}</span></div>`
+        (h.kind === "update" ? "update · " : "") + (h.role_filter ? this._escape(h.role_filter) : "all")
+      }</span><span>${h.restarted || 0} ok${h.failed ? ` / ${h.failed} fail` : ""}${h.skipped ? ` / ${h.skipped} skipped` : ""}${
+        h.status === "cancelled" ? " · cancelled" : h.status === "stopped" ? " · stopped" : ""
+      }</span></div>`
     ).join("");
-    return `<div class="schedule-card"><div class="schedule-title">Recent ordered restarts</div>${
-      rows ? `<div class="hist">${rows}</div>` : `<div class="muted">No ordered restarts yet.</div>`
+    return `<div class="schedule-card"><div class="schedule-title">Recent ordered runs</div>${
+      rows ? `<div class="hist">${rows}</div>` : `<div class="muted">No ordered runs yet.</div>`
     }</div>`;
   }
 
@@ -1253,11 +1451,12 @@ class UnifiMgmtPanel extends HTMLElement {
 
       <div class="role-bar">
         <button class="restart-all" id="restart-all" ${this._restartAllRunning || restartable === 0 ? "disabled" : ""}>
-          ${this._restartAllRunning ? "Restarting…" : `Restart all (${restartable})`}
+          ${this._restartAllRunning ? "Running…" : `Restart all (${restartable})`}
         </button>
         <button class="role-btn" data-role="gateway" ${this._restartAllRunning || g === 0 ? "disabled" : ""}>Gateways (${g})</button>
         <button class="role-btn" data-role="switch" ${this._restartAllRunning || s === 0 ? "disabled" : ""}>Switches (${s})</button>
         <button class="role-btn" data-role="ap" ${this._restartAllRunning || a === 0 ? "disabled" : ""}>Access points (${a})</button>
+        <button class="role-btn" id="update-all" ${this._restartAllRunning || this._updatable() === 0 ? "disabled" : ""}>Update all (${this._updatable()})</button>
         <button class="role-btn" id="dry-run">Dry-run</button>
       </div>
 
@@ -1328,6 +1527,18 @@ class UnifiMgmtPanel extends HTMLElement {
                 ${d.can_hard_restart ? `<span class="badge update">Hard available</span>` : ""}
                 ${d.update_available && d.update_entity_id ? `<button class="role-btn" data-update="${this._escape(d.device_id)}">Install update</button>` : ""}
               </div>
+              ${
+                (d.poe_ports || []).length
+                  ? `<details class="poe">
+                      <summary>PoE ports (${d.poe_ports.length})</summary>
+                      <div class="poe-list">${d.poe_ports
+                        .map(
+                          (port) => `<div class="poe-row"><span>${this._escape(port.name)}</span><button class="role-btn small" data-poe-device="${this._escape(d.device_id)}" data-poe-entity="${this._escape(port.entity_id)}" data-poe-name="${this._escape(port.name)}">Power cycle</button></div>`
+                        )
+                        .join("")}</div>
+                    </details>`
+                  : ""
+              }
             </div>`
               )
               .join("")}</div>`
@@ -1353,6 +1564,12 @@ class UnifiMgmtPanel extends HTMLElement {
     if (el("set-skip-offline")) settings.skip_offline = el("set-skip-offline").value === "true";
     if (el("set-restart-mode")) settings.restart_mode = el("set-restart-mode").value;
     if (el("set-hide-virtual")) settings.hide_virtual = el("set-hide-virtual").value === "true";
+    if (el("set-wait-online")) settings.wait_for_online = el("set-wait-online").value === "true";
+    if (el("set-online-timeout")) {
+      settings.online_timeout = Math.min(1800, Math.max(30, Number(el("set-online-timeout").value) || 300));
+    }
+    if (el("set-busy")) settings.skip_busy_clients = Math.min(1000, Math.max(0, Number(el("set-busy").value) || 0));
+    if (el("set-notify-target")) settings.notify_target = el("set-notify-target").value;
     return { schedule, settings };
   }
 

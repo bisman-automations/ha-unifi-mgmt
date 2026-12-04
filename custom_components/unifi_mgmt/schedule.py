@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -17,6 +18,7 @@ from .const import (
     FREQ_OFF,
     FREQ_WEEKLY,
     FREQ_YEARLY,
+    SIGNAL_SCHEDULE_UPDATED,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -98,6 +100,7 @@ class ScheduleManager:
         self._recompute_next()
         await self._store.async_save(self._data)
         self._arm_timer()
+        self._changed()
         return self.data
 
     async def async_mark_ran(self) -> None:
@@ -107,6 +110,7 @@ class ScheduleManager:
         self._recompute_next()
         await self._store.async_save(self._data)
         self._arm_timer()
+        self._changed()
 
     def _recompute_next(self) -> None:
         """Set next_run based on current settings, or None if disabled."""
@@ -184,7 +188,7 @@ class ScheduleManager:
 
         try:
             next_dt = dt_util.parse_datetime(next_iso)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             next_dt = None
         if next_dt is None:
             return
@@ -197,6 +201,10 @@ class ScheduleManager:
 
         self._unsub = async_track_point_in_time(self.hass, _fire, next_dt)
         _LOGGER.debug("UniFi Mgmt scheduled ordered restart at %s", next_dt)
+
+    def _changed(self) -> None:
+        """Let the sensors know the next or last run changed."""
+        async_dispatcher_send(self.hass, SIGNAL_SCHEDULE_UPDATED)
 
     async def _async_fire(self) -> None:
         """Run the ordered restart and schedule the following occurrence."""

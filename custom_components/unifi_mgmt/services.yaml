@@ -46,3 +46,34 @@ cancel_restart:
   name: Cancel ordered restart
   description: >
     Request that the in-progress ordered restart stop after the current device.
+
+update_all:
+  name: Ordered firmware update
+  description: >
+    Install the available firmware updates in order — gateways, then
+    switches, then access points — one device at a time.
+  fields:
+    role:
+      name: Role filter
+      description: >
+        Optional. Only update devices of this role. Leave empty to update
+        every device with an update in the full order.
+      required: false
+      selector:
+        select:
+          options:
+            - label: Gateway
+              value: gateway
+            - label: Switch
+              value: switch
+            - label: Access Point
+              value: ap
+            - label: Other
+              value: other
+    notify:
+      name: Notify when done
+      description: Create a notification when the ordered update finishes.
+      required: false
+      default: true
+      selector:
+        boolean:

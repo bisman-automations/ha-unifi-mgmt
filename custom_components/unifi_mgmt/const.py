@@ -23,7 +23,26 @@ EVENT_RESTART_PROGRESS = f"{DOMAIN}_restart_progress"
 EVENT_RESTART_FINISHED = f"{DOMAIN}_restart_finished"
 WS_CANCEL_RESTART = f"{DOMAIN}/panel/cancel_restart"
 WS_EXPORT_DEVICES = f"{DOMAIN}/panel/export"
+WS_UPDATE_ALL = f"{DOMAIN}/panel/update_all"
+WS_POWER_CYCLE_PORT = f"{DOMAIN}/panel/power_cycle_port"
+WS_GET_CLIENTS = f"{DOMAIN}/panel/clients"
 SERVICE_CANCEL_RESTART = "cancel_restart"
+SERVICE_UPDATE_ALL = "update_all"
+
+# Ordered runs: restart the devices, or install their firmware updates.
+KIND_RESTART = "restart"
+KIND_UPDATE = "update"
+
+# Where an ordered run was started from.
+SOURCE_SCHEDULE = "schedule"
+SOURCE_MANUAL = "manual"
+
+# Dispatcher signal sent whenever the schedule changes or runs.
+SIGNAL_SCHEDULE_UPDATED = f"{DOMAIN}_schedule_updated"
+
+# Repairs issue ids.
+ISSUE_NO_RESTART_BUTTON = "no_restart_button"
+ISSUE_SCHEDULED_RUN = "scheduled_run_problem"
 
 ROLE_GATEWAY = "gateway"
 ROLE_SWITCH = "switch"
@@ -35,6 +54,7 @@ RESTART_ORDER = (ROLE_GATEWAY, ROLE_SWITCH, ROLE_AP, ROLE_OTHER)
 # Defaults (overridable via settings storage)
 DEFAULT_DELAY_BETWEEN_DEVICES = 5
 DEFAULT_DELAY_BETWEEN_ROLES = 30
+DEFAULT_ONLINE_TIMEOUT = 300
 
 STORAGE_KEY = f"{DOMAIN}.schedule"
 STORAGE_VERSION = 1

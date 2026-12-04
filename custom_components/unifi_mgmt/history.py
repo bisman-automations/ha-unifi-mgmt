@@ -34,6 +34,7 @@ class HistoryManager:
                 "name": r.get("name"),
                 "role": r.get("role"),
                 "status": r.get("status"),
+                **({"back": r["back"]} if "back" in r else {}),
             }
             for r in results
         ]
@@ -43,6 +44,12 @@ class HistoryManager:
             "restarted": summary.get("restarted", 0),
             "failed": summary.get("failed", 0),
             "status": summary.get("status", "completed"),
+            "kind": summary.get("kind", "restart"),
+            "source": summary.get("source", "manual"),
+            "started_at": summary.get("started_at"),
+            "finished_at": summary.get("finished_at"),
+            "skipped": summary.get("skipped", 0),
+            "stopped_reason": summary.get("stopped_reason"),
             "results": compact,
         }
         self._entries.insert(0, entry)

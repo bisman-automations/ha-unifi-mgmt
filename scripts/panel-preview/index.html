@@ -13,8 +13,8 @@
 <body>
 <!--
   Fakes Home Assistant with a sample UniFi network so the panel can be looked
-  at and screenshotted without a controller: ?tab=devices|config, &theme=dark,
-  &run=1 (an ordered restart in progress). Its answers must keep the shape of
+  at and screenshotted without a controller: ?tab=devices|connected|config, &theme=dark,
+  &run=1 (an ordered restart waiting for a device to come back). Its answers must keep the shape of
   the real websocket commands in panel.py. Made-up names and documentation
   IP addresses (192.0.2.x) only.
 -->
@@ -28,37 +28,54 @@
     online, uptime: online ? "2026-11-20T03:00:00+00:00" : null, ip: null, clients: null,
     can_restart: true, can_hard_restart: false, restart_entity_id: `button.${id}_restart`,
     update_available: false, update_entity_id: null, site: "Default", virtual: false,
-    configuration_url: null, identifiers: [], ...extra,
+    configuration_url: null, identifiers: [], tracker_entity_id: `device_tracker.${id}`, poe_ports: [], ...extra,
   });
   const devices = [
     dev("gw", "Home Gateway", "UDM-SE", "gateway", true, { ip: "192.0.2.1", clients: 42 }),
     dev("sw1", "Office Switch", "USW-Flex-Mini", "switch", true, { ip: "192.0.2.2" }),
-    dev("sw2", "Garage PoE Switch", "USW-Lite-8-PoE", "switch", true, { ip: "192.0.2.3", can_hard_restart: true }),
+    dev("sw2", "Garage PoE Switch", "USW-Lite-8-PoE", "switch", true, { ip: "192.0.2.3", poe_ports: [1, 2, 5].map((n) => ({ entity_id: `button.garage_port_${n}_power_cycle`, name: `Port ${n}` })) }),
     dev("ap1", "Hallway Access Point", "U6-Lite", "ap", true, { ip: "192.0.2.10", clients: 11 }),
     dev("ap2", "Bedroom Access Point", "U6-LR", "ap", true, { ip: "192.0.2.11", clients: 7, update_available: true, update_entity_id: "update.bedroom_ap" }),
     dev("ap3", "Patio Access Point", "U6-Mesh", "ap", false, { ip: "192.0.2.12" }),
   ];
-  let settings = { delay_between_devices: 5, delay_between_roles: 30, gateway_offline_notify: true, restart_order: [], excluded_device_ids: [], skip_offline: true, device_delays: {}, restart_mode: "auto", hide_virtual: true };
+  let settings = { delay_between_devices: 5, delay_between_roles: 30, gateway_offline_notify: true, restart_order: [], excluded_device_ids: [], skip_offline: true, device_delays: {}, restart_mode: "auto", hide_virtual: true, wait_for_online: true, online_timeout: 300, notify_target: "", skip_busy_clients: 0 };
+  const notify_services = ["mobile_app_phone", "mobile_app_tablet"];
   let schedule = { enabled: true, frequency: "weekly", weekday: 6, day_of_month: 1, month: 1, hour: 3, minute: 30, last_run: "2026-11-29T03:30:00-06:00", next_run: "2026-12-06T03:30:00-06:00" };
   const history = [
-    { at: "2026-11-29T03:31:20-06:00", role_filter: null, restarted: 5, failed: 0, status: "completed" },
+    { at: "2026-12-01T20:12:40-06:00", kind: "update", role_filter: null, restarted: 1, failed: 0, status: "completed" },
+    { at: "2026-11-29T03:31:20-06:00", kind: "restart", role_filter: null, restarted: 5, failed: 0, status: "completed" },
     { at: "2026-11-22T03:31:05-06:00", role_filter: "ap", restarted: 2, failed: 0, status: "cancelled" },
   ];
   const progress = q.get("run") ? {
-    running: true, phase: "restarting", index: 3, total: 5, current_name: "Garage PoE Switch", current_role: "switch",
+    running: true, kind: "restart", phase: "waiting_online", wait_seconds: 300, index: 3, total: 5, current_name: "Garage PoE Switch", current_role: "switch",
     current_device_id: "sw2", started_at: new Date(Date.now() - 50000).toISOString(),
     completed: [{ name: "Home Gateway" }, { name: "Office Switch" }], failed: [],
   } : null;
+  const client = (name, n, extra = {}) => ({
+    entity_id: `device_tracker.client_${n}`, device_id: null, name, mac: `02:00:00:00:00:${String(n).padStart(2, "0")}`,
+    ip: `192.0.2.${100 + n}`, online: true, wired: false, essid: "Home", connected_to: "Hallway Access Point",
+    connected_to_device_id: "ap1", manufacturer: null, vlan: null, guest: false, ...extra,
+  });
+  const clients = [
+    client("Kitchen Tablet", 1, { manufacturer: "Example Devices" }),
+    client("Front Light Switch", 2, { manufacturer: "Example Lighting", connected_to: "Bedroom Access Point" }),
+    client("Living Room TV", 3, { wired: true, essid: null, connected_to: null }),
+    client("Office Printer", 4, { wired: true, essid: null, connected_to: null, manufacturer: "Example Printers" }),
+    client("Visitor Phone", 5, { essid: "Guest", guest: true }),
+    client("Old Laptop", 6, { online: false, ip: null, wired: null, essid: null, connected_to: null }),
+  ];
   const answers = {
+    "unifi_mgmt/panel/clients": () => ({ clients, online: clients.filter((c) => c.online).length }),
     "unifi_mgmt/panel/devices": () => ({ devices, cached: false, stale: false, cache_age: 0, fingerprint: "x", debug: null }),
     "unifi_mgmt/panel/schedule": () => ({ schedule }),
-    "unifi_mgmt/panel/settings": () => ({ settings }),
+    "unifi_mgmt/panel/settings": () => ({ settings, notify_services }),
     "unifi_mgmt/panel/history": () => ({ history }),
     "unifi_mgmt/panel/restart_progress": () => ({ progress }),
-    "unifi_mgmt/panel/settings/set": (m) => { const { type, ...rest } = m; settings = { ...settings, ...rest }; return { settings }; },
+    "unifi_mgmt/panel/settings/set": (m) => { const { type, ...rest } = m; settings = { ...settings, ...rest }; return { settings, notify_services }; },
     "unifi_mgmt/panel/schedule/set": (m) => { const { type, ...rest } = m; schedule = { ...schedule, ...rest }; return { schedule }; },
     "unifi_mgmt/panel/restart": () => ({}),
     "unifi_mgmt/panel/cancel_restart": () => ({ cancelled: true }),
+    "unifi_mgmt/panel/power_cycle_port": (m) => ({ device_id: m.device_id, port: "Port 1", status: "power_cycled" }),
   };
   window.hass = {
     connection: {

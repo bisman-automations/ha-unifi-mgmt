@@ -6,7 +6,9 @@ import logging
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -17,19 +19,24 @@ from .const import (
     ATTR_NOTIFY,
     ATTR_ROLE,
     DOMAIN,
+    KIND_RESTART,
+    KIND_UPDATE,
     RESTART_ORDER,
     SERVICE_CANCEL_RESTART,
     SERVICE_RESTART_ALL,
     SERVICE_RESTART_DEVICE,
+    SERVICE_UPDATE_ALL,
+    SOURCE_SCHEDULE,
 )
 from .history import async_get_history_manager
 from .monitor import async_setup_gateway_monitor
 from .panel import (
+    AlreadyRunning,
     _find_restart_button,
     _is_unifi_device,
     _press_restart,
-    async_ordered_restart,
     async_register_panel,
+    async_run_exclusive,
     async_setup_panel_api,
 )
 from .schedule import async_get_schedule_manager
@@ -38,6 +45,8 @@ from .settings import async_get_settings_manager
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 SERVICE_RESTART_DEVICE_SCHEMA = vol.Schema(
     {
@@ -59,7 +68,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_register_panel(hass)
 
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(lambda: async_ordered_restart(hass, notify=True))
+    mgr.set_restart_callback(lambda: _async_scheduled_run(hass))
     await async_get_history_manager(hass)
     await async_get_settings_manager(hass)
     await async_setup_gateway_monitor(hass)
@@ -81,17 +90,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         await _press_restart(hass, entity_id)
         _LOGGER.info("Service restart_device: %s → %s", device_id, entity_id)
 
-    async def handle_restart_all(call: ServiceCall) -> None:
-        role = call.data.get(ATTR_ROLE)
-        notify = call.data.get(ATTR_NOTIFY, True)
-        running = hass.data.setdefault(DOMAIN, {}).get("restart_all_running")
-        if running:
-            raise ValueError("An ordered restart is already in progress")
-        hass.data[DOMAIN]["restart_all_running"] = True
+    async def _run(call: ServiceCall, kind: str) -> None:
         try:
-            await async_ordered_restart(hass, role_filter=role, notify=notify)
-        finally:
-            hass.data[DOMAIN]["restart_all_running"] = False
+            await async_run_exclusive(
+                hass,
+                kind,
+                role_filter=call.data.get(ATTR_ROLE),
+                notify=call.data.get(ATTR_NOTIFY, True),
+            )
+        except AlreadyRunning as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def handle_restart_all(call: ServiceCall) -> None:
+        await _run(call, KIND_RESTART)
+
+    async def handle_update_all(call: ServiceCall) -> None:
+        await _run(call, KIND_UPDATE)
 
     hass.services.async_register(
         DOMAIN,
@@ -103,6 +117,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         DOMAIN,
         SERVICE_RESTART_ALL,
         handle_restart_all,
+        schema=SERVICE_RESTART_ALL_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPDATE_ALL,
+        handle_update_all,
         schema=SERVICE_RESTART_ALL_SCHEMA,
     )
 
@@ -124,11 +144,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up UniFi Mgmt from a config entry."""
     await async_register_panel(hass, update=True)
     mgr = await async_get_schedule_manager(hass)
-    mgr.set_restart_callback(lambda: async_ordered_restart(hass, notify=True))
+    mgr.set_restart_callback(lambda: _async_scheduled_run(hass))
     await async_setup_gateway_monitor(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    return True
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def _async_scheduled_run(hass: HomeAssistant) -> None:
+    """The schedule's ordered restart; skipped while another run is going."""
+    try:
+        await async_run_exclusive(hass, KIND_RESTART, source=SOURCE_SCHEDULE)
+    except AlreadyRunning:
+        _LOGGER.warning("Scheduled ordered restart skipped: another run is going")

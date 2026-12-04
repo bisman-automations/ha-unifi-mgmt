@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-04
+
+### Added
+
+- **Waits for each device to come back.** An ordered restart or update now
+  waits until the device it just restarted is back online before it goes on
+  (up to 5 minutes, which you can change). If a device doesn't come back, the
+  run stops there and tells you, instead of restarting the access points
+  behind a switch that's still down. Turn it off on the Configuration tab to
+  go back to fixed pauses only.
+- **Update all:** installs the available firmware updates in the same order,
+  gateways first, one device at a time. Also as the `unifi_mgmt.update_all`
+  action.
+- **Connected tab:** everything else on your UniFi network (phones, TVs,
+  smart plugs and switches) with its IP, MAC, online state, the access point
+  it's on (or Wired) and the Wi-Fi network. The Devices tab is now called
+  **UniFi devices**.
+- **Entities:** Next scheduled restart, Last ordered run (Completed,
+  Cancelled or Stopped, with the details as attributes) and Ordered run (on
+  while one is running), for dashboards and automations.
+- **Send results to your phone:** pick a notify action on the Configuration
+  tab and it also gets each ordered run's result and the gateway offline
+  alert.
+- **PoE ports:** a PoE switch's card lists its ports with a **Power cycle**
+  button that restarts whatever is plugged into that port.
+- **Repairs** when a listed device has no Restart button, and when a
+  scheduled restart stopped, was cancelled or couldn't restart a device. Both
+  clear themselves once it's sorted.
+- **Skip busy access points:** an ordered restart can skip an access point
+  with more clients than a number you set. Off by default.
+
+### Changed
+
+- **New icon and logo in UniFi blue**, white on blue like the UniFi apps.
+- Ordered runs end as Completed, Cancelled or Stopped; the
+  `unifi_mgmt_restart_finished` event and history say which, along with
+  `kind` (restart or update), `source` (manual or schedule) and `skipped`.
+
+### Fixed
+
+- **Hard restart mode no longer power-cycles a switch's PoE ports.** The
+  ports' power-cycle buttons were taken for the switch's own hard restart, so
+  a switch in hard mode cut power to one of its ports instead of restarting.
+  Switches now always restart with their Restart button.
+- A scheduled restart that comes up while another ordered run is going is
+  skipped (and logged) instead of running alongside it.
+
 ## [1.0.0] - 2026-12-04
 
 The first stable release. The actions, events and the page's two tabs are now
@@ -184,6 +231,7 @@ kept stable: anything renamed or removed later comes with a major version.
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[1.1.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.7...v0.0.8

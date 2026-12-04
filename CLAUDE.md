@@ -11,7 +11,9 @@ changing anything.
 
 - `custom_components/unifi_mgmt/`: the integration (domain `unifi_mgmt`).
   - `panel.py`: websocket commands, panel registration, the device list
-    (`_build_device_list`) and the ordered restart (`async_ordered_restart`).
+    (`_build_device_list`), the connected-clients list (`_build_client_list`)
+    and ordered runs (`async_ordered_run` for restarts and updates; one at a
+    time through `async_run_exclusive`).
   - `frontend/unifi-mgmt-panel.js`: the admin sidebar page (`unifi-mgmt`,
     web component `unifi-mgmt-panel`, static path `/unifi_mgmt_static/`),
     one plain web component, no build step.
@@ -19,7 +21,9 @@ changing anything.
   - `schedule.py` (weekly/monthly/yearly timer), `history.py` (last runs),
     `settings.py` (delays, order, exclusions, restart mode), `monitor.py`
     (gateway offline alert), `cache.py` (device list cache), `roles.py`
-    (gateway/switch/AP), `diagnostics.py`.
+    (gateway/switch/AP), `diagnostics.py`, `alerts.py` (notification plus the
+    optional notify target), `sensor.py` / `binary_sensor.py` / `entity.py`
+    (next scheduled restart, last ordered run, ordered run running).
 - `scripts/panel-preview/`: `index.html` fakes Home Assistant with a made-up
   network (`?tab=devices|config`, `&theme=dark`, `&run=1`); its answers keep
   the shape of the real websocket commands. `shoot.py` retakes the README's
@@ -41,16 +45,29 @@ desktop and phone width.
   `registry.devices.values()` or read `DeviceEntry.config_entries`: both are
   deprecated on 2026.10.
 - IP address: an entity's `ip` (or similar) attribute or IP-looking state,
-  then any `device_tracker` with the same MAC (`_ips_by_mac`), then the
-  configuration URL's host. Diagnostics list each entity's attribute names
+  then any `device_tracker` with the same MAC (`_trackers_by_mac`), then the
+  configuration URL's host. The UniFi integration puts its device trackers on
+  no device, so the MAC match is also how a device's `tracker_entity_id` (and
+  online state) is found.
+- Restart buttons come from `_scan_buttons`. PoE port power-cycle buttons sit
+  on the switch's device but restart what's on a port: they're listed as
+  `poe_ports` and never used as the switch's own (hard) restart.
+- Hardware vs clients: `_is_network_device` trusts the manufacturer, a
+  `unifi` identifier or a model, never the name. Clients are UniFi device
+  trackers whose MAC isn't hardware; `ap_mac` says which access point.
+- An ordered run waits for each device to drop off and come back
+  (`_async_wait_until_back`, polling the tracker) when `wait_for_online` is
+  on, and ends `stopped` with `stopped_reason` when one doesn't. Repairs
+  (`no_restart_button`, `scheduled_run_problem`) clear themselves. Diagnostics list each entity's attribute names
   and `ip_in` (which hold an IP), never the values.
 - An ordered run publishes progress in `hass.data[DOMAIN]["restart_progress"]`
   and `unifi_mgmt_restart_progress`, with `started_at` and, once it ends,
   `finished_at`; a cancelled run ends with `phase` and summary `status`
   `cancelled` and `index` at the step it stopped.
-- The page has two tabs (`_tab`, remembered in `localStorage`
-  `unifi_mgmt_tab`): **Devices** and **Configuration** (schedule, restart
-  order, recent runs). The progress card shows on both. Action results go
+- The page has three tabs (`_tab`, remembered in `localStorage`
+  `unifi_mgmt_tab`): **UniFi devices** (`devices`), **Connected**
+  (`connected`, loaded when opened) and **Configuration** (`config`:
+  schedule, restart order, recent runs). The progress card shows on both. Action results go
   through `_toast` / `_fail`; `_error` is only for the device list failing
   to load. Wrap every `localStorage` use (`readStore` / `writeStore`).
 - The gateway monitor listens to state changes with an `event_filter`
@@ -61,18 +78,20 @@ desktop and phone width.
 Don't rename or remove these without a major release and a CHANGELOG entry:
 
 - Actions: `unifi_mgmt.restart_device`, `unifi_mgmt.restart_all`,
-  `unifi_mgmt.cancel_restart`.
+  `unifi_mgmt.update_all`, `unifi_mgmt.cancel_restart`.
 - Events: `unifi_mgmt_restart_progress`, `unifi_mgmt_restart_finished`, and
   the keys the README documents.
-- Websocket commands `unifi_mgmt/panel/*` and the panel's two tabs.
+- Websocket commands `unifi_mgmt/panel/*` and the panel's tabs.
+- Entity unique IDs `<entry_id>_next_restart`, `_last_run`, `_running`.
 - Stored settings keys (`settings.py` `DEFAULT_SETTINGS`), schedule and
   history formats.
 
 ## Open decisions
 
 - Protect / Access support would be its own product surface; not started.
-- Client names under access points need reliable client-to-AP data from the
-  UniFi integration in Home Assistant; not started.
+- The Connected tab shows the access point a wireless client is on (from
+  `ap_mac`). Which switch port a wired client is on isn't exposed by the
+  UniFi integration's trackers; not started.
 
 <!-- BEGIN bisman-automations shared rules -->
 <!-- This block is the same in every bisman-automations repo. Edit it in

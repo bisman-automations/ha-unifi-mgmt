@@ -12,8 +12,9 @@
 [![License](https://img.shields.io/github/license/bisman-automations/ha-unifi-mgmt)](LICENSE)
 
 A sidebar dashboard for your UniFi Network gateways, switches and access
-points in Home Assistant: see them all at a glance, restart one, or restart
-them all in a safe order on a schedule.
+points in Home Assistant: see them and everything connected to them at a
+glance, restart one, or restart or update them all in a safe order, one at a
+time, waiting for each to come back.
 
 UniFi Mgmt sits on top of the built-in
 [UniFi Network](https://www.home-assistant.io/integrations/unifi/)
@@ -24,7 +25,7 @@ buttons when you ask it to.
 It covers UniFi **Network** hardware only. UniFi Protect cameras and UniFi
 Access door hardware aren't part of it.
 
-![The Devices tab](images/panel-devices.png)
+![The UniFi devices tab](images/panel-devices.png)
 
 ## Requirements
 
@@ -72,11 +73,12 @@ integration** and search for **UniFi Mgmt**. There's nothing to fill in.
 
 ## The UniFi Mgmt page
 
-The page has two tabs. An ordered restart that's running shows at the top of
-both, with how far it has got, a **Cancel after current** button, and when it
-started; once it ends, it says when it finished or was cancelled.
+The page has three tabs. An ordered restart or update that's running shows
+at the top of each, with how far it has got, a **Cancel after current**
+button, and when it started; once it ends, it says when it finished, was
+cancelled or stopped.
 
-### Devices
+### UniFi devices
 
 Every UniFi gateway, switch and access point, with its status, model, IP
 address, firmware, uptime and number of clients.
@@ -87,13 +89,35 @@ address, firmware, uptime and number of clients.
   switches, then access points. **Gateways**, **Switches** and **Access
   points** restart just that kind. **Dry-run** shows what would be restarted
   without restarting anything.
+- **Update all** installs the available firmware updates in the same order,
+  one device at a time.
+- After each device, an ordered run waits until that device is back online
+  before it goes on (up to 5 minutes; change it on the Configuration tab). If
+  a device doesn't come back, the run stops there and tells you, so it never
+  restarts the access points behind a switch that's still down.
+- **PoE ports** on a PoE switch lists its ports with a **Power cycle**
+  button, which restarts whatever is plugged into that port (a camera, a
+  doorbell, an access point).
 - **Extra delay** waits longer after that device in an ordered restart.
 - **Install update** appears when UniFi has new firmware for a device.
 - Filter by name, model, IP, kind or site; show only offline devices or
   devices with an update; **Compact** fits more on the screen; **Export CSV**
   downloads the list.
 
-![An ordered restart in progress](images/panel-progress.png)
+![An ordered restart waiting for a switch to come back](images/panel-progress.png)
+
+### Connected
+
+Everything else the UniFi integration tracks: phones, laptops, TVs, smart
+plugs and switches. Each shows its IP and MAC address, whether it's online,
+the access point it's connected to (or **Wired**) and the Wi-Fi network.
+Filter by any of those; **Online only** hides what's away. Your gateway,
+switches and access points stay on the UniFi devices tab.
+
+The UniFi integration only tracks the clients its options allow (**Settings >
+Devices & services > UniFi Network > Configure**).
+
+![The Connected tab](images/panel-connected.png)
 
 ### Configuration
 
@@ -101,12 +125,39 @@ address, firmware, uptime and number of clients.
 
 - **Ordered restart schedule:** weekly, monthly or yearly at a set time,
   the delays between devices and between kinds, whether to skip devices that
-  are offline, soft or hard restarts (hard power-cycles where UniFi offers
-  it), the gateway offline alert, and hiding UniFi's non-hardware entries.
+  are offline, soft or hard restarts, the gateway offline alert, and hiding
+  UniFi's non-hardware entries.
+- **Wait until back online:** on by default, with how long to wait before
+  the run stops.
+- **Skip busy access points:** skip an access point that has more clients
+  than this, so a restart doesn't drop a room full of people (0: never skip).
+- **Also send results to:** a notify action, such as the Home Assistant app
+  on your phone, that also gets the result of each ordered run and the
+  gateway offline alert.
 - **Restart order:** drag a device, or use the arrows, to change the order
   of **Restart all** and the schedule; **Reset to role default** goes back
   to gateways, switches, access points.
-- **Recent ordered restarts:** the last runs, including cancelled ones.
+- **Recent ordered runs:** the last restarts and updates, including
+  cancelled and stopped ones.
+
+## Entities
+
+UniFi Mgmt adds a **UniFi Mgmt** device with:
+
+| Entity | What it shows |
+| --- | --- |
+| **Next scheduled restart** | When the schedule runs next (unknown when it's off). |
+| **Last ordered run** | How the last ordered restart or update ended: Completed, Cancelled or Stopped. Its attributes say what kind it was, what started it, when, and how many devices were done, failed or skipped. |
+| **Ordered run** | On while an ordered restart or update is running, with the device it's on. |
+
+## Repairs
+
+- **Some UniFi devices can't be restarted** shows while a listed device has
+  no Restart button (the UniFi account needs administrator rights, or the
+  button is disabled). Excluding the device also clears it.
+- **The scheduled UniFi restart didn't finish** shows when a scheduled run
+  stopped, was cancelled or couldn't restart a device. The next scheduled run
+  that finishes cleanly clears it.
 
 Messages (saved, restart sent, something failed) show for a few seconds at
 the bottom of the page.
@@ -117,7 +168,8 @@ the bottom of the page.
 | --- | --- |
 | `unifi_mgmt.restart_device` | Restarts one UniFi network device. |
 | `unifi_mgmt.restart_all` | Ordered restart (gateways, switches, access points). Optional `role` and `notify`. |
-| `unifi_mgmt.cancel_restart` | Stops an ordered restart after the device it's on. |
+| `unifi_mgmt.update_all` | Ordered firmware update, same order, for devices with an update. Optional `role` and `notify`. |
+| `unifi_mgmt.cancel_restart` | Stops an ordered restart or update after the device it's on. |
 
 ```yaml
 action: unifi_mgmt.restart_all
@@ -130,8 +182,8 @@ data:
 
 | Event | When | Data |
 | --- | --- | --- |
-| `unifi_mgmt_restart_progress` | Each step of an ordered restart | `running`, `phase`, `index`, `total`, `current_name`, `current_role`, `completed`, `failed`, `started_at`, and `finished_at` once it ends |
-| `unifi_mgmt_restart_finished` | An ordered restart ended | `status` (`completed` or `cancelled`), `restarted`, `failed`, `role_filter`, `results`, `started_at`, `finished_at` |
+| `unifi_mgmt_restart_progress` | Each step of an ordered restart or update | `running`, `kind` (`restart` or `update`), `phase`, `index`, `total`, `current_name`, `current_role`, `completed`, `failed`, `started_at`, and `finished_at` and `stopped_reason` once it ends |
+| `unifi_mgmt_restart_finished` | An ordered restart or update ended | `status` (`completed`, `cancelled` or `stopped`), `kind`, `source` (`manual` or `schedule`), `restarted` (devices sent their restart or update), `failed`, `skipped`, `stopped_reason`, `role_filter`, `results`, `started_at`, `finished_at` |
 
 ```yaml
 automation:

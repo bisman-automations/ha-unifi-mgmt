@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
+from .alerts import async_alert
 from .const import DOMAIN, ROLE_GATEWAY
 from .panel import _is_unifi_device
 from .roles import classify_device
@@ -68,7 +68,7 @@ async def async_setup_gateway_monitor(hass: HomeAssistant) -> None:
             if not settings.gateway_offline_notify:
                 return
             name = device.name_by_user or device.name or "Gateway"
-            persistent_notification.async_create(
+            await async_alert(
                 hass,
                 f"**{name}** went offline.",
                 title="UniFi Mgmt — gateway offline",
