@@ -140,6 +140,41 @@
           }
         }
       }
+    },
+    "button": {
+      "restart_all": {
+        "name": "Restart all"
+      },
+      "update_all": {
+        "name": "Update all"
+      },
+      "cancel_run": {
+        "name": "Cancel ordered run"
+      }
+    },
+    "switch": {
+      "scheduled_restart": {
+        "name": "Scheduled restart"
+      },
+      "wait_for_online": {
+        "name": "Wait until back online"
+      }
+    },
+    "select": {
+      "schedule_frequency": {
+        "name": "Restart schedule",
+        "state": {
+          "off": "Off",
+          "weekly": "Weekly",
+          "monthly": "Monthly",
+          "yearly": "Yearly"
+        }
+      }
+    },
+    "time": {
+      "schedule_time": {
+        "name": "Scheduled restart time"
+      }
     }
   },
   "issues": {

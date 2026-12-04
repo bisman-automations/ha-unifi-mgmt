@@ -13,7 +13,7 @@
 <body>
 <!--
   Fakes Home Assistant with a sample UniFi network so the panel can be looked
-  at and screenshotted without a controller: ?tab=devices|connected|config, &theme=dark,
+  at and screenshotted without a controller: ?tab=devices|connected|network|config, &nonet=1 (no Network Monitor), &collapsed=1 (most cards folded), &theme=dark,
   &run=1 (an ordered restart waiting for a device to come back). Its answers must keep the shape of
   the real websocket commands in panel.py. Made-up names and documentation
   IP addresses (192.0.2.x) only.
@@ -21,7 +21,8 @@
 <script>
   const q = new URLSearchParams(location.search);
   if (q.get("theme") === "dark") document.documentElement.classList.add("dark");
-  try { localStorage.clear(); if (q.get("tab")) localStorage.setItem("unifi_mgmt_tab", q.get("tab")); } catch (_) {}
+  try { localStorage.clear(); if (q.get("tab")) localStorage.setItem("unifi_mgmt_tab", q.get("tab"));
+    if (q.get("collapsed")) localStorage.setItem("unifi_mgmt_collapsed", JSON.stringify(["gw", "sw1", "sw2", "ap1", "ap3"])); } catch (_) {}
   const dev = (id, name, model, role, online, extra = {}) => ({
     device_id: id, name, model, manufacturer: "Ubiquiti Networks", sw_version: "7.1.68",
     role, role_label: { gateway: "Gateway", switch: "Switch", ap: "Access Point" }[role],
@@ -64,7 +65,51 @@
     client("Visitor Phone", 5, { essid: "Guest", guest: true }),
     client("Old Laptop", 6, { online: false, ip: null, wired: null, essid: null, connected_to: null }),
   ];
+  const item = (key, label, domain, state, unit = null, device_class = null) => ({ key, label, entity_id: `${domain}.${key}`, domain, state, unit, device_class });
+  const network = q.get("nonet") ? { available: false, sections: [], buttons: [] } : {
+    available: true,
+    sections: [
+      { key: "internet", title: "Internet", items: [
+        item("gateway_internet", "Internet", "binary_sensor", "on", null, "connectivity"),
+        item("health_all_ok", "Network problem", "binary_sensor", "off", null, "problem"),
+        item("gateway_wan1_up", "WAN1 link", "binary_sensor", "on"),
+        item("health_wan1_latency_avg", "WAN1 latency", "sensor", "11.6", "ms"),
+        item("gateway_wan1_isp", "WAN1 ISP", "sensor", "Example Fiber"),
+      ] },
+      { key: "usage", title: "Data usage", items: [
+        item("gateway_wan1_today_total", "WAN1 today", "sensor", "18.42", "GB"),
+        item("gateway_wan1_month_total", "WAN1 this month", "sensor", "412.7", "GB"),
+        item("gateway_wan1_month_projected", "WAN1 month projected", "sensor", "1488.3", "GB"),
+      ] },
+      { key: "speedtest", title: "Speedtest", items: [
+        item("gateway_wan1_speedtest_download", "WAN1 download", "sensor", "941.2", "Mbit/s"),
+        item("gateway_wan1_speedtest_upload", "WAN1 upload", "sensor", "917.8", "Mbit/s"),
+        item("gateway_wan1_speedtest_ping", "WAN1 ping", "sensor", "4", "ms"),
+        item("gateway_wan1_speedtest_lastrun", "WAN1 last run", "sensor", "2026-12-04T09:00:00-06:00", null, "timestamp"),
+      ] },
+      { key: "alerts", title: "UniFi alerts", items: [
+        item("gateway_alerts_very_high_24h", "Very high, last 24 h", "sensor", "0"),
+        item("gateway_last_high", "Last high alert", "sensor", "WAN latency high"),
+        item("gateway_alerts_high_24h", "High, last 24 h", "sensor", "2"),
+      ] },
+      { key: "security", title: "Security", items: [
+        item("gateway_rogue_proximity_alert", "Rogue AP nearby", "binary_sensor", "off"),
+        item("gateway_rogue_ap_count", "Rogue APs", "sensor", "14"),
+        item("gateway_rogue_new_24h", "New rogue APs, 24 h", "sensor", "1"),
+        item("gateway_ips_mode", "Threat management", "sensor", "ips"),
+      ] },
+      { key: "gateway", title: "Gateway", items: [
+        item("gateway_application_version", "Network application", "sensor", "10.0.162"),
+        item("gateway_update_available", "Update available", "binary_sensor", "off"),
+        item("gateway_last_backup", "Last backup", "sensor", "2026-12-03T02:00:00-06:00", null, "timestamp"),
+        item("gateway_storage_used_pct", "Storage used", "sensor", "37.4", "%"),
+      ] },
+    ],
+    buttons: [{ key: "gateway_wan1_speedtest", label: "Run WAN1 speedtest", entity_id: "button.wan1_speedtest" }],
+  };
   const answers = {
+    "unifi_mgmt/panel/network": () => network,
+    "unifi_mgmt/panel/network/press": () => ({ status: "pressed" }),
     "unifi_mgmt/panel/clients": () => ({ clients, online: clients.filter((c) => c.online).length }),
     "unifi_mgmt/panel/devices": () => ({ devices, cached: false, stale: false, cache_age: 0, fingerprint: "x", debug: null }),
     "unifi_mgmt/panel/schedule": () => ({ schedule }),

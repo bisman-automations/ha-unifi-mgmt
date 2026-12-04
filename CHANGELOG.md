@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- **Network tab** with the readings of the
+  [UniFi Network Monitor](https://github.com/PlayFaster/ha-unifi-network-monitor)
+  integration, when it's set up: internet and WAN status, latency and ISP,
+  data usage, speedtests (with a button to run one), UniFi alerts, rogue
+  access points and gateway health, all next to your UniFi devices.
+- **Controls on the UniFi Mgmt device** for dashboards and automations:
+  Restart all, Update all and Cancel ordered run buttons, and settings for
+  the scheduled restart (on/off, how often, what time) and waiting until
+  devices are back online.
+- **Summary tiles** at the top of the UniFi devices tab: devices online,
+  updates waiting, the next scheduled restart, clients online and the
+  internet connection. Select one to go to its tab.
+- **Collapsible device cards:** tap a card's name to fold it down to one
+  line (IP, clients, uptime), or use **Collapse all**. The page remembers
+  which are folded.
+- An access point's client count opens the Connected tab with its clients,
+  and the Connected tab can **group clients by access point**.
+
+### Changed
+
+- The tabs scroll sideways on a phone instead of squeezing their names onto
+  two lines.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added
@@ -231,6 +258,7 @@ kept stable: anything renamed or removed later comes with a major version.
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[1.2.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.8...v0.0.9

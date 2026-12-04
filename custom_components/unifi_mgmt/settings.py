@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -14,6 +15,7 @@ from .const import (
     DOMAIN,
     SETTINGS_STORAGE_KEY,
     SETTINGS_STORAGE_VERSION,
+    SIGNAL_SETTINGS_UPDATED,
 )
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -181,6 +183,7 @@ class SettingsManager:
                 0, min(1000, int(updates["skip_busy_clients"] or 0))
             )
         await self._store.async_save(self._data)
+        async_dispatcher_send(self.hass, SIGNAL_SETTINGS_UPDATED)
         return self.data
 
 

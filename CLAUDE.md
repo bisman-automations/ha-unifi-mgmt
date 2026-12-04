@@ -22,10 +22,19 @@ changing anything.
     `settings.py` (delays, order, exclusions, restart mode), `monitor.py`
     (gateway offline alert), `cache.py` (device list cache), `roles.py`
     (gateway/switch/AP), `diagnostics.py`, `alerts.py` (notification plus the
-    optional notify target), `sensor.py` / `binary_sensor.py` / `entity.py`
-    (next scheduled restart, last ordered run, ordered run running).
+    optional notify target), `entity.py` and the platforms: `sensor.py` /
+    `binary_sensor.py` (next scheduled restart, last ordered run, ordered run
+    running), `button.py` (restart all, update all, cancel), `switch.py`
+    (scheduled restart, wait until back online), `select.py` (schedule
+    frequency), `time.py` (schedule time). They follow the schedule and
+    settings through `SIGNAL_SCHEDULE_UPDATED` / `SIGNAL_SETTINGS_UPDATED`.
+  - `network_monitor.py`: the Network tab. Reads the UniFi Network Monitor
+    integration's (`unifi_network_monitor`) entities by translation key
+    (`FIELDS`), never talks to it; only its speedtest buttons (`BUTTONS`)
+    may be pressed.
 - `scripts/panel-preview/`: `index.html` fakes Home Assistant with a made-up
-  network (`?tab=devices|config`, `&theme=dark`, `&run=1`); its answers keep
+  network (`?tab=devices|connected|network|config`, `&theme=dark`, `&run=1`,
+  `&nonet=1`, `&collapsed=1`); its answers keep
   the shape of the real websocket commands. `shoot.py` retakes the README's
   `images/panel-*.png`; rerun it when a pictured view changes.
 - `tests/`: pytest.
@@ -58,16 +67,18 @@ desktop and phone width.
 - An ordered run waits for each device to drop off and come back
   (`_async_wait_until_back`, polling the tracker) when `wait_for_online` is
   on, and ends `stopped` with `stopped_reason` when one doesn't. Repairs
-  (`no_restart_button`, `scheduled_run_problem`) clear themselves. Diagnostics list each entity's attribute names
-  and `ip_in` (which hold an IP), never the values.
+  (`no_restart_button`, `scheduled_run_problem`) clear themselves.
+- Diagnostics list each entity's attribute names and `ip_in` (which hold an
+  IP), never the values.
 - An ordered run publishes progress in `hass.data[DOMAIN]["restart_progress"]`
   and `unifi_mgmt_restart_progress`, with `started_at` and, once it ends,
   `finished_at`; a cancelled run ends with `phase` and summary `status`
   `cancelled` and `index` at the step it stopped.
-- The page has three tabs (`_tab`, remembered in `localStorage`
-  `unifi_mgmt_tab`): **UniFi devices** (`devices`), **Connected**
-  (`connected`, loaded when opened) and **Configuration** (`config`:
-  schedule, restart order, recent runs). The progress card shows on both. Action results go
+- The page has four tabs (`TABS`; `_tab`, remembered in `localStorage`
+  `unifi_mgmt_tab`): **UniFi devices** (`devices`, with summary tiles),
+  **Connected** (`connected`), **Network** (`network`) and **Configuration**
+  (`config`: schedule, restart order, recent runs). The progress card shows
+  on all of them. Action results go
   through `_toast` / `_fail`; `_error` is only for the device list failing
   to load. Wrap every `localStorage` use (`readStore` / `writeStore`).
 - The gateway monitor listens to state changes with an `event_filter`
@@ -82,7 +93,9 @@ Don't rename or remove these without a major release and a CHANGELOG entry:
 - Events: `unifi_mgmt_restart_progress`, `unifi_mgmt_restart_finished`, and
   the keys the README documents.
 - Websocket commands `unifi_mgmt/panel/*` and the panel's tabs.
-- Entity unique IDs `<entry_id>_next_restart`, `_last_run`, `_running`.
+- Entity unique IDs `<entry_id>_<key>`: `next_restart`, `last_run`,
+  `running`, `restart_all`, `update_all`, `cancel_run`, `scheduled_restart`,
+  `wait_for_online`, `schedule_frequency`, `schedule_time`.
 - Stored settings keys (`settings.py` `DEFAULT_SETTINGS`), schedule and
   history formats.
 

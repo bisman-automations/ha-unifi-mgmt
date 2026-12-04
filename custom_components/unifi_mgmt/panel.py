@@ -23,6 +23,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
+from . import network_monitor
 from .alerts import async_alert, notify_services
 from .cache import cache_age_seconds, get_cache, set_cache
 from .const import (
@@ -46,8 +47,10 @@ from .const import (
     WS_GET_CLIENTS,
     WS_GET_DEVICES,
     WS_GET_HISTORY,
+    WS_GET_NETWORK,
     WS_GET_SCHEDULE,
     WS_GET_SETTINGS,
+    WS_NETWORK_PRESS,
     WS_POWER_CYCLE_PORT,
     WS_RESTART_ALL,
     WS_RESTART_DEVICE,
@@ -95,6 +98,8 @@ def async_setup_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_update_all)
     websocket_api.async_register_command(hass, websocket_power_cycle_port)
     websocket_api.async_register_command(hass, websocket_get_clients)
+    websocket_api.async_register_command(hass, websocket_get_network)
+    websocket_api.async_register_command(hass, websocket_network_press)
     hass.data[_API_REGISTERED] = True
 
 
@@ -1350,6 +1355,44 @@ async def websocket_update_all(
 ) -> None:
     """Install firmware updates in order (optionally one role)."""
     await _ws_run(hass, connection, msg, KIND_UPDATE)
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_GET_NETWORK})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_get_network(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The Network tab, from the UniFi Network Monitor integration if set up."""
+    connection.send_result(msg["id"], network_monitor.build_network(hass))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_NETWORK_PRESS,
+        vol.Required("key"): vol.In(list(network_monitor.BUTTONS)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_network_press(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Press one of UniFi Network Monitor's buttons (run a speedtest)."""
+    entity_id = network_monitor.button_entity(hass, msg["key"])
+    if entity_id is None:
+        connection.send_error(msg["id"], "not_found", "That button isn't available")
+        return
+    try:
+        await _press_restart(hass, entity_id)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "press_failed", str(err))
+        return
+    connection.send_result(msg["id"], {"entity_id": entity_id, "status": "pressed"})
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_CLIENTS})

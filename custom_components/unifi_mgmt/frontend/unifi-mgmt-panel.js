@@ -16,6 +16,8 @@ function writeStore(key, value) {
     window.localStorage.setItem(key, value);
   } catch (_) {}
 }
+const TABS = ["devices", "connected", "network", "config"];
+
 class UnifiMgmtPanel extends HTMLElement {
   constructor() {
     super();
@@ -49,7 +51,16 @@ class UnifiMgmtPanel extends HTMLElement {
     this._dragIndex = null;
     // "devices", "connected" or "config"; remembered on this browser.
     const savedTab = readStore("unifi_mgmt_tab");
-    this._tab = ["config", "connected"].includes(savedTab) ? savedTab : "devices";
+    this._tab = TABS.includes(savedTab) ? savedTab : "devices";
+    // Network tab: UniFi Network Monitor's entities, if it's set up
+    this._network = null;
+    this._networkLoading = false;
+    this._clientGroup = readStore("unifi_mgmt_client_group") === "1";
+    // Device cards folded down to their header, remembered on this browser.
+    this._collapsed = new Set();
+    try {
+      this._collapsed = new Set(JSON.parse(readStore("unifi_mgmt_collapsed") || "[]"));
+    } catch (_) {}
     // Connected devices tab: everything else on the UniFi network
     this._clients = null;
     this._clientsLoading = false;
@@ -78,10 +89,173 @@ class UnifiMgmtPanel extends HTMLElement {
   }
 
   _setTab(tab) {
-    this._tab = ["config", "connected"].includes(tab) ? tab : "devices";
+    this._tab = TABS.includes(tab) ? tab : "devices";
     writeStore("unifi_mgmt_tab", this._tab);
     this._render();
     if (this._tab === "connected") this._loadClients();
+    if (this._tab === "network") this._loadNetwork();
+  }
+
+  _toggleCard(deviceId) {
+    if (this._collapsed.has(deviceId)) this._collapsed.delete(deviceId);
+    else this._collapsed.add(deviceId);
+    this._saveCollapsed();
+  }
+
+  // Collapse every card, or expand them all when they're all collapsed.
+  _toggleAllCards() {
+    const ids = this._devices.map((d) => d.device_id);
+    const allCollapsed = ids.length && ids.every((id) => this._collapsed.has(id));
+    this._collapsed = allCollapsed ? new Set() : new Set(ids);
+    this._saveCollapsed();
+  }
+
+  _saveCollapsed() {
+    writeStore("unifi_mgmt_collapsed", JSON.stringify([...this._collapsed]));
+    this._render();
+  }
+
+  // Connected tab, filtered to one access point's clients.
+  _showClientsOf(name) {
+    this._clientFilter = name;
+    this._clientOnlineOnly = true;
+    this._setTab("connected");
+  }
+
+  async _loadNetwork() {
+    if (!this._hass || this._networkLoading) return;
+    this._networkLoading = true;
+    try {
+      this._network = await this._ws("unifi_mgmt/panel/network", {}, 15000);
+    } catch (_) {
+      this._network = this._network || { available: false, sections: [], buttons: [] };
+    } finally {
+      this._networkLoading = false;
+      this._render();
+    }
+  }
+
+  async _pressNetwork(key, label) {
+    try {
+      await this._ws("unifi_mgmt/panel/network/press", { key });
+      this._toast(`${label}: started. Results show here when it's done.`);
+      setTimeout(() => this._loadNetwork(), 60000);
+    } catch (err) {
+      this._fail(err);
+    }
+  }
+
+  _networkItem(key) {
+    for (const section of (this._network && this._network.sections) || []) {
+      const item = section.items.find((i) => i.key === key);
+      if (item) return item;
+    }
+    return null;
+  }
+
+  // A Network Monitor value in words, with a tone for its colour.
+  _networkValue(item) {
+    const on = item.state === "on";
+    if (item.domain === "binary_sensor") {
+      const words = {
+        gateway_internet: on ? ["Connected", "good"] : ["Down", "bad"],
+        health_all_ok: on ? ["Problem", "bad"] : ["None", "good"],
+        gateway_rogue_proximity_alert: on ? ["Yes", "warn"] : ["No", "good"],
+        gateway_update_available: on ? ["Yes", "warn"] : ["No", ""],
+      }[item.key];
+      if (words) return { text: words[0], tone: words[1] };
+      if (/_up$/.test(item.key)) return { text: on ? "Up" : "Down", tone: on ? "good" : "bad" };
+      return { text: on ? "Yes" : "No", tone: "" };
+    }
+    if (item.device_class === "timestamp") return { text: this._formatWhen(item.state), tone: "" };
+    const n = Number(item.state);
+    if (item.state !== "" && Number.isFinite(n)) {
+      const shown = Math.abs(n) >= 100 ? Math.round(n) : Math.round(n * 10) / 10;
+      const tone =
+        /alerts_.*24h$/.test(item.key) && n > 0 ? "warn" : item.key === "gateway_rogue_new_24h" && n > 0 ? "warn" : "";
+      return { text: `${shown.toLocaleString()}${item.unit ? ` ${item.unit}` : ""}`, tone };
+    }
+    return { text: item.state, tone: "" };
+  }
+
+  _renderNetworkTab() {
+    const n = this._network;
+    if (!n) return `<div class="loading">Loading network…</div>`;
+    if (!n.available) {
+      return `<div class="schedule-card">
+        <div class="schedule-title">Internet, data usage and speedtests</div>
+        <div class="schedule-sub">Set up the
+          <a class="device-link" href="https://github.com/PlayFaster/ha-unifi-network-monitor" target="_blank" rel="noopener">UniFi Network Monitor</a>
+          integration and this tab shows its internet status, WAN latency, data usage, speedtests, UniFi alerts,
+          rogue access points and gateway health, next to your UniFi devices.</div>
+      </div>`;
+    }
+    const icons = { internet: "🌐", usage: "📶", speedtest: "⚡", alerts: "🚨", security: "🛡️", gateway: "🖥️" };
+    const cards = n.sections
+      .map((section) => {
+        const rows = section.items
+          .map((item) => {
+            const v = this._networkValue(item);
+            return `<dt>${this._escape(item.label)}</dt><dd class="${v.tone ? `tone-${v.tone}` : ""}">${this._escape(v.text)}</dd>`;
+          })
+          .join("");
+        const buttons =
+          section.key === "speedtest"
+            ? n.buttons
+                .map((b) => `<button class="role-btn small" data-net-press="${this._escape(b.key)}" data-net-label="${this._escape(b.label)}">${this._escape(b.label)}</button>`)
+                .join("")
+            : "";
+        return `<div class="net-card">
+          <div class="net-title"><span aria-hidden="true">${icons[section.key] || ""}</span> ${this._escape(section.title)}</div>
+          <dl class="meta">${rows}</dl>
+          ${buttons ? `<div class="net-actions">${buttons}</div>` : ""}
+        </div>`;
+      })
+      .join("");
+    return `
+      <div class="toolbar">
+        <span class="order-hint" style="margin:0;flex:1">From the UniFi Network Monitor integration.</span>
+        <button class="refresh" id="net-refresh">Refresh</button>
+      </div>
+      ${cards ? `<div class="net-grid">${cards}</div>` : `<div class="empty">UniFi Network Monitor has no values yet.</div>`}`;
+  }
+
+  // Tiles at the top of the UniFi devices tab.
+  _renderSummary() {
+    const total = this._devices.length;
+    if (!total) return "";
+    const online = this._devices.filter((d) => d.online === true).length;
+    const offline = this._offlineCount();
+    const updates = this._updatable();
+    const s = this._schedule;
+    const next = s && s.enabled && s.next_run ? this._formatShort(s.next_run) : "Off";
+    const internet = this._networkItem("gateway_internet");
+    const latency = this._networkItem("health_wan1_latency_avg");
+    const tiles = [
+      { label: "Online", value: `${online} / ${total}`, tone: offline ? "warn" : "good", tab: null },
+      { label: "Updates", value: updates ? String(updates) : "None", tone: updates ? "warn" : "", tab: null },
+      { label: "Next scheduled restart", value: next, tone: "", tab: "config" },
+    ];
+    if (this._clients) {
+      tiles.push({ label: "Clients online", value: String(this._clients.filter((c) => c.online).length), tone: "", tab: "connected" });
+    }
+    if (internet) {
+      const v = this._networkValue(internet);
+      tiles.push({
+        label: "Internet",
+        value: v.text + (latency ? ` · ${this._networkValue(latency).text}` : ""),
+        tone: v.tone,
+        tab: "network",
+      });
+    }
+    return `<div class="tiles">${tiles
+      .map(
+        (t) => `<${t.tab ? `button data-tab="${t.tab}"` : "div"} class="tile ${t.tone ? `tone-${t.tone}` : ""}">
+          <div class="tile-label">${this._escape(t.label)}</div>
+          <div class="tile-value">${this._escape(t.value)}</div>
+        </${t.tab ? "button" : "div"}>`
+      )
+      .join("")}</div>`;
   }
 
   async _loadClients() {
@@ -113,9 +287,7 @@ class UnifiMgmtPanel extends HTMLElement {
     });
     const where = (c) =>
       !c.online ? "—" : c.connected_to ? c.connected_to : c.wired ? "Wired" : "—";
-    const rows = shown
-      .map(
-        (c) => `<div class="client-row ${c.online ? "" : "off"}">
+    const row = (c) => `<div class="client-row ${c.online ? "" : "off"}">
           <div class="client-main">
             <div class="client-name">${
               c.device_id
@@ -127,13 +299,30 @@ class UnifiMgmtPanel extends HTMLElement {
           <div class="client-cell"><span class="muted">IP</span>${this._escape(c.ip || "—")}</div>
           <div class="client-cell"><span class="muted">On</span>${this._escape(where(c))}${c.essid ? ` · ${this._escape(c.essid)}` : ""}</div>
           <div class="client-cell">${c.online ? `<span class="badge online">Online</span>` : `<span class="badge unknown">Away</span>`}${c.guest ? ` <span class="badge unknown">Guest</span>` : ""}</div>
-        </div>`
-      )
-      .join("");
+        </div>`;
+    let rows;
+    if (this._clientGroup) {
+      const groups = new Map();
+      for (const c of shown) {
+        const key = !c.online ? "Away" : c.connected_to || (c.wired ? "Wired" : "Other");
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      }
+      const order = [...groups.keys()].sort((x, y) => {
+        const rank = (k) => (k === "Away" ? 3 : k === "Other" ? 2 : k === "Wired" ? 1 : 0);
+        return rank(x) - rank(y) || x.localeCompare(y);
+      });
+      rows = order
+        .map((k) => `<div class="client-group">${this._escape(k)} <span class="muted">${groups.get(k).length}</span></div>${groups.get(k).map(row).join("")}`)
+        .join("");
+    } else {
+      rows = shown.map(row).join("");
+    }
     return `
       <div class="toolbar">
         <input type="search" placeholder="Filter by name, IP, MAC, access point or network…" value="${this._escape(this._clientFilter)}" id="client-filter" />
         <button class="toggle ${this._clientOnlineOnly ? "active" : ""}" id="client-online">Online only</button>
+        <button class="toggle ${this._clientGroup ? "active" : ""}" id="client-group">Group by access point</button>
         <button class="refresh" id="client-refresh">Refresh</button>
       </div>
       <div class="order-hint">${online} online · ${all.length} known to UniFi. Your gateway, switches and access points are on the UniFi devices tab.</div>
@@ -472,7 +661,8 @@ class UnifiMgmtPanel extends HTMLElement {
       this._loadSchedule(),
       this._loadSettings(),
       this._loadHistory(),
-      this._tab === "connected" ? this._loadClients() : null,
+      this._loadClients(),
+      this._loadNetwork(),
     ]);
     this._loading = false;
     this._render();
@@ -887,6 +1077,13 @@ class UnifiMgmtPanel extends HTMLElement {
     return String(val);
   }
 
+  // "Sun, Dec 6, 3:30 AM": short enough for a tile.
+  _formatShort(iso) {
+    const d = new Date(iso);
+    if (!iso || Number.isNaN(d.getTime())) return iso || "—";
+    return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
   _formatWhen(iso) {
     if (!iso) return "—";
     try {
@@ -1153,8 +1350,9 @@ class UnifiMgmtPanel extends HTMLElement {
         .schedule-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
         .schedule-msg { font-size:0.85rem; color: var(--secondary-text-color); }
         .hist { padding-top:4px; }
-        .tabs { display:flex; gap:4px; border-bottom:1px solid var(--divider-color); margin-bottom:16px; }
-        .tab { padding:10px 16px; border:none; border-bottom:2px solid transparent; background:transparent; color: var(--secondary-text-color); cursor:pointer; font-size:0.95rem; font-weight:500; margin-bottom:-1px; }
+        .tabs { display:flex; gap:4px; border-bottom:1px solid var(--divider-color); margin-bottom:16px; overflow-x:auto; scrollbar-width:none; }
+        .tabs::-webkit-scrollbar { display:none; }
+        .tab { white-space:nowrap; flex:none; padding:10px 16px; border:none; border-bottom:2px solid transparent; background:transparent; color: var(--secondary-text-color); cursor:pointer; font-size:0.95rem; font-weight:500; margin-bottom:-1px; }
         .tab.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
         .progress-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
         .progress-card.cancelled .progress-fill { background: var(--warning-color, #ff9f0a); }
@@ -1162,10 +1360,36 @@ class UnifiMgmtPanel extends HTMLElement {
         button.link { border:none; background:transparent; color: var(--primary-color); cursor:pointer; font-size:0.85rem; padding:4px; }
         .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); max-width:min(560px, calc(100vw - 32px)); padding:12px 16px; border-radius:10px; background: var(--primary-text-color); color: var(--primary-background-color); box-shadow:0 4px 16px rgba(0,0,0,0.25); font-size:0.9rem; z-index:10; }
         .toast.bad { background: var(--error-color, #db4437); color:#fff; }
-        @media (max-width: 600px) { .schedule-row label { min-width:100%; } .grid { grid-template-columns: 1fr; } }
+        .card-body { display:flex; flex-direction:column; gap:10px; flex:1; }
+        button.card-toggle { display:flex; align-items:flex-start; gap:6px; flex:1; min-width:0; padding:0; border:none; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+        .card-title { display:flex; flex-direction:column; min-width:0; }
+        .card-title .name, .card-title .model { display:block; }
+        .chevron { display:inline-block; width:1rem; font-size:1.3rem; line-height:1.4rem; color: var(--secondary-text-color); transform: rotate(90deg); transition: transform 0.15s ease; }
+        .card.collapsed .chevron { transform: rotate(0deg); }
+        .card.collapsed { gap:6px; }
+        .card-brief { font-size:0.85rem; color: var(--secondary-text-color); padding-left:1.4rem; }
+        .tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:14px; }
+        .tile { text-align:left; font:inherit; color:inherit; background: var(--card-background-color); border:1px solid var(--divider-color); border-left:4px solid var(--divider-color); border-radius:12px; padding:10px 14px; }
+        button.tile { cursor:pointer; }
+        button.tile:hover { border-color: var(--primary-color); }
+        .tile.tone-good { border-left-color:#30d158; }
+        .tile.tone-warn { border-left-color:#ff9f0a; }
+        .tile.tone-bad { border-left-color:#ff453a; }
+        .tile-label { font-size:0.75rem; color: var(--secondary-text-color); text-transform:uppercase; letter-spacing:0.04em; }
+        .tile-value { font-size:1.15rem; font-weight:600; margin-top:2px; overflow-wrap:anywhere; }
+        .net-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
+        .net-card { background: var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:10px; }
+        .net-title { font-weight:600; font-size:1.05rem; }
+        .net-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:auto; }
+        dd.tone-good { color:#30d158; font-weight:500; }
+        dd.tone-warn { color:#ff9f0a; font-weight:500; }
+        dd.tone-bad { color: var(--error-color, #ff453a); font-weight:500; }
+        button.link.inline { padding:0; font-size:inherit; }
+        .client-group { padding:8px 16px; font-weight:600; font-size:0.85rem; background: rgba(142,142,147,0.08); border-top:1px solid var(--divider-color); }
+        .client-group:first-child { border-top:none; }
         .client-list { display:flex; flex-direction:column; background: var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; overflow:hidden; }
         .client-row { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1.6fr) 9.5rem; gap:8px 16px; align-items:center; padding:10px 16px; border-top:1px solid var(--divider-color); font-size:0.9rem; }
-        .client-row:first-child { border-top:none; }
+        .client-row:first-child, .client-group + .client-row { border-top:none; }
         .client-row.off { opacity:0.6; }
         .client-name { font-weight:500; word-break:break-word; }
         .client-sub { color: var(--secondary-text-color); font-size:0.8rem; word-break:break-all; }
@@ -1188,6 +1412,13 @@ class UnifiMgmtPanel extends HTMLElement {
         .progress-card.stopped .progress-fill { background: var(--error-color, #ff453a); }
         .hist-title { font-weight:500; margin-bottom:6px; font-size:0.9rem; }
         .hist-row { display:grid; grid-template-columns: 1.4fr 0.6fr 0.8fr; gap:8px; font-size:0.8rem; color: var(--secondary-text-color); padding:2px 0; }
+        @media (max-width: 600px) {
+          .schedule-row label { min-width:100%; } .grid { grid-template-columns: 1fr; }
+          .tab { padding:10px 10px; font-size:0.9rem; }
+          .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .tile-value { font-size:1rem; }
+          .net-grid { grid-template-columns: 1fr; }
+        }
       </style>
 
       <div class="header">
@@ -1209,6 +1440,7 @@ class UnifiMgmtPanel extends HTMLElement {
         <button class="tab ${this._tab === "connected" ? "active" : ""}" role="tab" aria-selected="${this._tab === "connected"}" data-tab="connected">Connected${
           this._clients ? ` (${this._clients.filter((c) => c.online).length})` : ""
         }</button>
+        <button class="tab ${this._tab === "network" ? "active" : ""}" role="tab" aria-selected="${this._tab === "network"}" data-tab="network">Network</button>
         <button class="tab ${this._tab === "config" ? "active" : ""}" role="tab" aria-selected="${this._tab === "config"}" data-tab="config">Configuration</button>
       </div>
 
@@ -1219,6 +1451,8 @@ class UnifiMgmtPanel extends HTMLElement {
           ? `${this._renderSchedule()}${this._renderOrderEditor()}${this._renderHistory()}`
           : this._tab === "connected"
           ? this._renderConnectedTab()
+          : this._tab === "network"
+          ? this._renderNetworkTab()
           : this._renderDevicesTab(devices, { onlineCount, total, offline, restartable, g, s, a, delayDev, delayRole })
       }
       ${this._toastMsg ? `<div class="toast ${this._toastMsg.kind === "error" ? "bad" : ""}" role="status">${this._escape(this._toastMsg.text)}</div>` : ""}
@@ -1252,6 +1486,25 @@ class UnifiMgmtPanel extends HTMLElement {
     }
     const clientOnlineEl = this.shadowRoot.getElementById("client-online");
     if (clientOnlineEl) clientOnlineEl.addEventListener("click", () => { this._clientOnlineOnly = !this._clientOnlineOnly; this._render(); });
+    this.shadowRoot.querySelectorAll("button[data-clients-of]").forEach((btn) => {
+      btn.addEventListener("click", () => this._showClientsOf(btn.getAttribute("data-clients-of")));
+    });
+    this.shadowRoot.querySelectorAll("button[data-net-press]").forEach((btn) => {
+      btn.addEventListener("click", () => this._pressNetwork(btn.getAttribute("data-net-press"), btn.getAttribute("data-net-label")));
+    });
+    const netRefreshEl = this.shadowRoot.getElementById("net-refresh");
+    if (netRefreshEl) netRefreshEl.addEventListener("click", () => this._loadNetwork());
+    const groupEl = this.shadowRoot.getElementById("client-group");
+    if (groupEl) groupEl.addEventListener("click", () => {
+      this._clientGroup = !this._clientGroup;
+      writeStore("unifi_mgmt_client_group", this._clientGroup ? "1" : "0");
+      this._render();
+    });
+    this.shadowRoot.querySelectorAll("button[data-collapse]").forEach((btn) => {
+      btn.addEventListener("click", () => this._toggleCard(btn.getAttribute("data-collapse")));
+    });
+    const collapseAllEl = this.shadowRoot.getElementById("collapse-all");
+    if (collapseAllEl) collapseAllEl.addEventListener("click", () => this._toggleAllCards());
     const clientRefreshEl = this.shadowRoot.getElementById("client-refresh");
     if (clientRefreshEl) clientRefreshEl.addEventListener("click", () => this._loadClients());
     const sortEl = this.shadowRoot.getElementById("sort");
@@ -1290,7 +1543,7 @@ class UnifiMgmtPanel extends HTMLElement {
       row.addEventListener("dragover", (e) => e.preventDefault());
       row.addEventListener("drop", () => this._onDrop(Number(row.getAttribute("data-drag-idx"))));
     });
-    this.shadowRoot.querySelectorAll("button.tab[data-tab]").forEach((btn) => {
+    this.shadowRoot.querySelectorAll("button[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => this._setTab(btn.getAttribute("data-tab")));
     });
     const hideEl = this.shadowRoot.getElementById("progress-hide");
@@ -1420,6 +1673,7 @@ class UnifiMgmtPanel extends HTMLElement {
 
   _renderDevicesTab(devices, { onlineCount, total, offline, restartable, g, s, a, delayDev, delayRole }) {
     return `
+      ${this._renderSummary()}
       <div class="toolbar">
         <input type="search" placeholder="Filter by name, model, IP, role or site…" value="${this._escape(this._filter)}" id="filter" />
         <select id="sort">
@@ -1432,6 +1686,9 @@ class UnifiMgmtPanel extends HTMLElement {
         <button class="toggle ${this._offlineOnly ? "active" : ""}" id="offline-only">Offline only${offline ? ` (${offline})` : ""}</button>
         <button class="toggle ${this._updateOnly ? "active" : ""}" id="update-only">Updates</button>
         <button class="toggle ${this._compact ? "active" : ""}" id="compact">Compact</button>
+        <button class="toggle" id="collapse-all">${
+          this._devices.length && this._devices.every((d) => this._collapsed.has(d.device_id)) ? "Expand all" : "Collapse all"
+        }</button>
         <button class="refresh" id="refresh">Refresh</button>
         <button class="role-btn" id="export-csv">Export CSV</button>
       </div>
@@ -1483,23 +1740,41 @@ class UnifiMgmtPanel extends HTMLElement {
           : `<div class="grid ${this._compact ? "compact" : ""}">${devices
               .map(
                 (d) => `
-            <div class="card ${this._progress && this._progress.running && this._progress.current_device_id === d.device_id ? "restarting" : ""}">
+            <div class="card ${this._progress && this._progress.running && this._progress.current_device_id === d.device_id ? "restarting" : ""} ${this._collapsed.has(d.device_id) ? "collapsed" : ""}">
               <div class="card-header">
-                <div>
-                  <div class="name">${this._escape(d.name)}</div>
-                  <div class="model">${this._escape(d.model || "—")}${d.site ? ` · ${this._escape(d.site)}` : ""}</div>
-                </div>
+                <button class="card-toggle" data-collapse="${this._escape(d.device_id)}" aria-expanded="${!this._collapsed.has(d.device_id)}" title="${this._collapsed.has(d.device_id) ? "Show details" : "Hide details"}">
+                  <span class="chevron" aria-hidden="true">›</span>
+                  <span class="card-title">
+                    <span class="name">${this._escape(d.name)}</span>
+                    <span class="model">${this._escape(d.model || "—")}${d.site ? ` · ${this._escape(d.site)}` : ""}</span>
+                  </span>
+                </button>
                 <div class="badges">
                   ${this._statusBadge(d)}
                   ${this._roleBadge(d)}
                   ${d.update_available ? '<span class="badge update">Update</span>' : ""}
                 </div>
               </div>
+              ${
+                this._collapsed.has(d.device_id)
+                  ? `<div class="card-brief">${[d.ip, d.clients != null ? `${d.clients} clients` : null, d.uptime ? `up ${this._formatUptime(d.uptime)}` : null]
+                      .filter(Boolean)
+                      .map((x) => this._escape(x))
+                      .join(" · ") || "&nbsp;"}</div>`
+                  : `<div class="card-body">
               <dl class="meta">
                 <dt>IP</dt><dd>${this._escape(d.ip || "—")}</dd>
                 <dt>Firmware</dt><dd>${this._escape(d.sw_version || "—")}</dd>
                 <dt>Uptime</dt><dd>${this._escape(this._formatUptime(d.uptime))}</dd>
-                ${d.clients != null ? `<dt>Clients</dt><dd>${d.clients}</dd>` : ""}
+                ${
+                  d.clients != null
+                    ? `<dt>Clients</dt><dd>${
+                        d.role === "ap"
+                          ? `<button class="link inline" data-clients-of="${this._escape(d.name)}" title="See them on the Connected tab">${d.clients} →</button>`
+                          : d.clients
+                      }</dd>`
+                    : ""
+                }
                 ${d.last_restarted ? `<dt>Last restart</dt><dd>${this._escape(this._formatWhen(d.last_restarted))}</dd>` : ""}
               </dl>
               <div class="actions">
@@ -1538,6 +1813,8 @@ class UnifiMgmtPanel extends HTMLElement {
                         .join("")}</div>
                     </details>`
                   : ""
+              }
+              </div>`
               }
             </div>`
               )

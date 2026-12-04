@@ -12,9 +12,9 @@
 [![License](https://img.shields.io/github/license/bisman-automations/ha-unifi-mgmt)](LICENSE)
 
 A sidebar dashboard for your UniFi Network gateways, switches and access
-points in Home Assistant: see them and everything connected to them at a
-glance, restart one, or restart or update them all in a safe order, one at a
-time, waiting for each to come back.
+points in Home Assistant: see them, everything connected to them and your
+internet connection at a glance, restart one, or restart or update them all
+in a safe order, one at a time, waiting for each to come back.
 
 UniFi Mgmt sits on top of the built-in
 [UniFi Network](https://www.home-assistant.io/integrations/unifi/)
@@ -73,7 +73,7 @@ integration** and search for **UniFi Mgmt**. There's nothing to fill in.
 
 ## The UniFi Mgmt page
 
-The page has three tabs. An ordered restart or update that's running shows
+The page has four tabs. An ordered restart or update that's running shows
 at the top of each, with how far it has got, a **Cancel after current**
 button, and when it started; once it ends, it says when it finished, was
 cancelled or stopped.
@@ -81,7 +81,12 @@ cancelled or stopped.
 ### UniFi devices
 
 Every UniFi gateway, switch and access point, with its status, model, IP
-address, firmware, uptime and number of clients.
+address, firmware, uptime and number of clients. Tiles at the top show how
+many are online, waiting updates, the next scheduled restart, clients online
+and, with UniFi Network Monitor, your internet connection; select one to go
+to its tab. Select an access point's client count to see those clients.
+Select a device's name to fold its card down to one line, or use **Collapse
+all**; the page remembers which cards are folded.
 
 - **Restart** restarts one device. **Excl.** keeps a device out of
   **Restart all** and the schedule while still showing it.
@@ -111,13 +116,28 @@ address, firmware, uptime and number of clients.
 Everything else the UniFi integration tracks: phones, laptops, TVs, smart
 plugs and switches. Each shows its IP and MAC address, whether it's online,
 the access point it's connected to (or **Wired**) and the Wi-Fi network.
-Filter by any of those; **Online only** hides what's away. Your gateway,
+Filter by any of those; **Online only** hides what's away; **Group by
+access point** lists clients under the access point they're on. Your gateway,
 switches and access points stay on the UniFi devices tab.
 
 The UniFi integration only tracks the clients its options allow (**Settings >
 Devices & services > UniFi Network > Configure**).
 
 ![The Connected tab](images/panel-connected.png)
+
+### Network
+
+With the [UniFi Network Monitor](https://github.com/PlayFaster/ha-unifi-network-monitor)
+integration set up, this tab brings its readings next to your devices:
+internet and WAN status, latency and ISP, data usage today, this month and
+projected, the last speedtest with a button to run one, UniFi's high and very
+high alerts, rogue access points nearby and threat management, and the
+gateway's version, last backup and storage. Readings that integration hasn't
+got (a second WAN you don't have, a group you turned off, a disabled entity)
+are left out. Without it, the tab says where to get it. UniFi Mgmt only reads
+its entities; it doesn't need it for anything else.
+
+![The Network tab](images/panel-network.png)
 
 ### Configuration
 
@@ -144,8 +164,15 @@ Devices & services > UniFi Network > Configure**).
 
 UniFi Mgmt adds a **UniFi Mgmt** device with:
 
-| Entity | What it shows |
+| Entity | What it shows or does |
 | --- | --- |
+| **Restart all** | Starts an ordered restart (it runs on after the press). |
+| **Update all** | Starts an ordered firmware update. |
+| **Cancel ordered run** | Stops the running restart or update after the device it's on. |
+| **Scheduled restart** (setting) | Turns the schedule on or off. Turning it on with no schedule picks weekly. |
+| **Restart schedule** (setting) | Off, weekly, monthly or yearly. The day is set on the Configuration tab. |
+| **Scheduled restart time** (setting) | The time of day it runs. |
+| **Wait until back online** (setting) | Whether ordered runs wait for each device. |
 | **Next scheduled restart** | When the schedule runs next (unknown when it's off). |
 | **Last ordered run** | How the last ordered restart or update ended: Completed, Cancelled or Stopped. Its attributes say what kind it was, what started it, when, and how many devices were done, failed or skipped. |
 | **Ordered run** | On while an ordered restart or update is running, with the device it's on. |
