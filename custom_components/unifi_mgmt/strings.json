@@ -11,5 +11,35 @@
       "no_unifi": "The official UniFi Network integration is not set up. Add it under Settings → Devices & services first."
     }
   },
-  "title": "UniFi Mgmt"
+  "title": "UniFi Mgmt",
+  "services": {
+    "restart_device": {
+      "name": "Restart UniFi device",
+      "description": "Restarts one UniFi network device with its own Restart button.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The UniFi network device to restart."
+        }
+      }
+    },
+    "restart_all": {
+      "name": "Ordered restart",
+      "description": "Restarts UniFi network devices in order: gateways, then switches, then access points, pausing between devices and between kinds.",
+      "fields": {
+        "role": {
+          "name": "Only this kind",
+          "description": "Restart only gateways, switches, access points or other devices. Leave empty for all of them."
+        },
+        "notify": {
+          "name": "Notify when done",
+          "description": "Show a notification when the ordered restart starts and ends."
+        }
+      }
+    },
+    "cancel_restart": {
+      "name": "Cancel ordered restart",
+      "description": "Stops the ordered restart that's running after the device it's on."
+    }
+  }
 }

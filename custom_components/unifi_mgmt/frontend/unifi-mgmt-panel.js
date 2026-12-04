@@ -1,6 +1,21 @@
 /**
  * UniFi Mgmt sidebar panel.
  */
+
+// localStorage can be missing or throw (private windows, blocked storage).
+function readStore(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStore(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (_) {}
+}
 class UnifiMgmtPanel extends HTMLElement {
   constructor() {
     super();
@@ -30,8 +45,34 @@ class UnifiMgmtPanel extends HTMLElement {
     this._orderSaving = false;
     this._siteFilter = null;
     this._updateOnly = false;
-    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
+    this._compact = readStore("unifi_mgmt_compact") === "1";
     this._dragIndex = null;
+    // "devices" or "config"; remembered on this browser.
+    this._tab = readStore("unifi_mgmt_tab") === "config" ? "config" : "devices";
+    this._toastMsg = null;
+    this._toastTimer = null;
+    this._progressHidden = false;
+  }
+
+  // A short message at the bottom of the page. Errors stay longer.
+  _toast(text, kind = "info") {
+    this._toastMsg = { text: String(text), kind };
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      this._toastMsg = null;
+      this._render();
+    }, kind === "error" ? 8000 : 3500);
+    this._render();
+  }
+
+  _fail(err) {
+    this._toast((err && err.message) || String(err), "error");
+  }
+
+  _setTab(tab) {
+    this._tab = tab === "config" ? "config" : "devices";
+    writeStore("unifi_mgmt_tab", this._tab);
+    this._render();
   }
 
   set hass(hass) {
@@ -123,8 +164,10 @@ class UnifiMgmtPanel extends HTMLElement {
             if (this._progress && this._progress.running) {
               this._restartAllRunning = true;
             }
-            if (this._progress && this._progress.phase === "done") {
+            if (this._progress && !this._progress.running) {
               this._restartAllRunning = false;
+              this._progressHidden = false;
+              this._loadHistory();
             }
             this._render();
           },
@@ -258,17 +301,11 @@ class UnifiMgmtPanel extends HTMLElement {
     this._orderSaving = true;
     this._render();
     try {
-      await this._saveSettings({ restart_order: list });
-      this._orderDraft = null;
-      this._scheduleMsg = "Restart order saved";
-    } catch (err) {
-      this._error = err.message || String(err);
+      if (await this._saveSettings({ restart_order: list }, "Restart order saved")) {
+        this._orderDraft = null;
+      }
     } finally {
       this._orderSaving = false;
-    this._siteFilter = null;
-    this._updateOnly = false;
-    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
-    this._dragIndex = null;
       this._render();
     }
   }
@@ -278,17 +315,11 @@ class UnifiMgmtPanel extends HTMLElement {
     this._orderSaving = true;
     this._render();
     try {
-      await this._saveSettings({ restart_order: [] });
-      this._orderDraft = null;
-      this._scheduleMsg = "Restart order reset to role default";
-    } catch (err) {
-      this._error = err.message || String(err);
+      if (await this._saveSettings({ restart_order: [] }, "Restart order reset to role default")) {
+        this._orderDraft = null;
+      }
     } finally {
       this._orderSaving = false;
-    this._siteFilter = null;
-    this._updateOnly = false;
-    this._compact = localStorage.getItem("unifi_mgmt_compact") === "1";
-    this._dragIndex = null;
       this._render();
     }
   }
@@ -423,9 +454,7 @@ class UnifiMgmtPanel extends HTMLElement {
           "Could not load UniFi devices (websocket timeout or integration not ready).";
       } else {
         this._fromCache = true;
-        this._scheduleMsg = `Using cached devices — refresh failed: ${
-          (err && err.message) || err
-        }`;
+        this._toast(`Showing saved devices: refresh failed (${(err && err.message) || err})`, "error");
       }
       this._render();
     }
@@ -484,9 +513,11 @@ class UnifiMgmtPanel extends HTMLElement {
     this._render();
     try {
       await this._ws("unifi_mgmt/panel/restart", { device_id: deviceId });
+      const dev = this._devices.find((d) => d.device_id === deviceId);
+      this._toast(`Restart sent to ${dev ? dev.name : "the device"}`);
       setTimeout(() => this._loadDevices(true), 1500);
     } catch (err) {
-      this._error = err.message || String(err);
+      this._fail(err);
     } finally {
       this._restarting.delete(deviceId);
       this._render();
@@ -508,9 +539,8 @@ class UnifiMgmtPanel extends HTMLElement {
       return;
     }
     this._restartAllRunning = true;
-    this._error = null;
-    this._scheduleMsg = null;
-    this._progress = { running: true, phase: "starting", index: 0, total: 0 };
+    this._progressHidden = false;
+    this._progress = { running: true, phase: "starting", index: 0, total: 0, started_at: new Date().toISOString() };
     this._render();
     this._startProgressWatch();
     try {
@@ -518,28 +548,35 @@ class UnifiMgmtPanel extends HTMLElement {
       if (role) payload.role = role;
       // Long timeout: many devices + inter-tier delays
       const result = await this._ws("unifi_mgmt/panel/restart_all", payload, 600000);
-      this._scheduleMsg =
-        `Ordered restart finished: ${result.restarted || 0} requested` +
-        (result.failed ? `, ${result.failed} failed` : "");
-      this._progress = {
-        running: false,
-        phase: "done",
-        index: result.restarted || 0,
-        total: (result.restarted || 0) + (result.failed || 0),
-        completed: (result.results || []).filter((r) => r.status === "restart_requested"),
-        failed: (result.results || []).filter((r) => r.status === "failed"),
-      };
+      const cancelled = result.status === "cancelled";
+      this._toast(
+        `Ordered restart ${cancelled ? "cancelled" : "finished"}: ${result.restarted || 0} requested` +
+          (result.failed ? `, ${result.failed} failed` : "")
+      );
+      // The server's own final progress (with its times) wins when it came first.
+      if (!this._progress || this._progress.running) {
+        this._progress = {
+          running: false,
+          phase: cancelled ? "cancelled" : "done",
+          index: result.restarted || 0,
+          total: (result.restarted || 0) + (result.failed || 0),
+          started_at: result.started_at,
+          finished_at: result.finished_at,
+          completed: (result.results || []).filter((r) => r.status === "restart_requested"),
+          failed: (result.results || []).filter((r) => r.status === "failed"),
+        };
+      }
       await this._loadHistory();
       setTimeout(() => this._loadDevices(true), 2000);
       this._loadSchedule();
     } catch (err) {
       // Timeout does not mean backend stopped — keep watching progress
       if (String(err.message || err).toLowerCase().includes("timeout")) {
-        this._scheduleMsg = "Still running on the server… watching progress.";
+        this._toast("Still running on the server… watching progress.");
         this._startProgressWatch();
         return;
       }
-      this._error = err.message || String(err);
+      this._fail(err);
     } finally {
       // Only clear running if progress says done or error without timeout
       if (!this._progress || !this._progress.running) {
@@ -553,14 +590,13 @@ class UnifiMgmtPanel extends HTMLElement {
   async _saveSchedule(partial) {
     if (!this._hass || this._scheduleSaving) return;
     this._scheduleSaving = true;
-    this._scheduleMsg = null;
     this._render();
     try {
       const result = await this._ws("unifi_mgmt/panel/schedule/set", partial);
       this._schedule = result.schedule || this._schedule;
-      this._scheduleMsg = "Schedule saved";
+      this._toast("Schedule saved");
     } catch (err) {
-      this._error = err.message || String(err);
+      this._fail(err);
     } finally {
       this._scheduleSaving = false;
       this._render();
@@ -578,22 +614,18 @@ class UnifiMgmtPanel extends HTMLElement {
       a.download = "unifi-mgmt-devices.csv";
       a.click();
       URL.revokeObjectURL(url);
-      this._scheduleMsg = `Exported ${result.count || 0} devices`;
-      this._render();
+      this._toast(`Exported ${result.count || 0} devices`);
     } catch (err) {
-      this._error = err.message || String(err);
-      this._render();
+      this._fail(err);
     }
   }
 
   async _installUpdate(deviceId) {
     try {
       await this._ws("unifi_mgmt/panel/install_update", { device_id: deviceId });
-      this._scheduleMsg = "Firmware update requested";
-      this._render();
+      this._toast("Firmware update requested");
     } catch (err) {
-      this._error = err.message || String(err);
-      this._render();
+      this._fail(err);
     }
   }
 
@@ -624,22 +656,23 @@ class UnifiMgmtPanel extends HTMLElement {
           (lines || "(none)")
       );
     } catch (err) {
-      this._error = err.message || String(err);
-      this._render();
+      this._fail(err);
     }
   }
 
 
-  async _saveSettings(partial) {
-    if (!this._hass) return;
+  // Returns whether it was saved, so callers only move on after a save.
+  async _saveSettings(partial, done = "Settings saved") {
+    if (!this._hass) return false;
     try {
       const result = await this._ws("unifi_mgmt/panel/settings/set", partial);
       this._settings = result.settings || this._settings;
-      this._scheduleMsg = "Settings saved";
-      this._render();
+      this._settingsDraft = null;
+      this._toast(done);
+      return true;
     } catch (err) {
-      this._error = err.message || String(err);
-      this._render();
+      this._fail(err);
+      return false;
     }
   }
 
@@ -782,17 +815,10 @@ class UnifiMgmtPanel extends HTMLElement {
     }
     const freq = s.frequency || "off";
     const enabled = !!s.enabled && freq !== "off";
-    const settings = this._settings || { delay_between_devices: 5, delay_between_roles: 30 };
-
-    const historyRows = (this._history || [])
-      .slice(0, 8)
-      .map(
-        (h) =>
-          `<div class="hist-row"><span>${this._escape(this._formatWhen(h.at))}</span><span>${
-            h.role_filter ? this._escape(h.role_filter) : "all"
-          }</span><span>${h.restarted || 0} ok${h.failed ? ` / ${h.failed} fail` : ""}</span></div>`
-      )
-      .join("");
+    const settings = {
+      ...(this._settings || { delay_between_devices: 5, delay_between_roles: 30 }),
+      ...(this._settingsDraft || {}),
+    };
 
     return `
       <div class="schedule-card">
@@ -889,13 +915,7 @@ class UnifiMgmtPanel extends HTMLElement {
         </div>
         <div class="schedule-actions">
           <button class="primary" id="sched-save" ${this._scheduleSaving ? "disabled" : ""}>${this._scheduleSaving ? "Saving…" : "Save schedule & delays"}</button>
-          ${this._scheduleMsg ? `<span class="schedule-msg">${this._escape(this._scheduleMsg)}</span>` : ""}
         </div>
-        ${
-          historyRows
-            ? `<div class="hist"><div class="hist-title">Recent ordered restarts</div>${historyRows}</div>`
-            : ""
-        }
       </div>
     `;
   }
@@ -991,7 +1011,17 @@ class UnifiMgmtPanel extends HTMLElement {
         .schedule-meta .muted, .muted { color: var(--secondary-text-color); margin-right:6px; }
         .schedule-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
         .schedule-msg { font-size:0.85rem; color: var(--secondary-text-color); }
-        .hist { border-top:1px solid var(--divider-color); padding-top:10px; }
+        .hist { padding-top:4px; }
+        .tabs { display:flex; gap:4px; border-bottom:1px solid var(--divider-color); margin-bottom:16px; }
+        .tab { padding:10px 16px; border:none; border-bottom:2px solid transparent; background:transparent; color: var(--secondary-text-color); cursor:pointer; font-size:0.95rem; font-weight:500; margin-bottom:-1px; }
+        .tab.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
+        .progress-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .progress-card.cancelled .progress-fill { background: var(--warning-color, #ff9f0a); }
+        .progress-actions { margin:8px 0; }
+        button.link { border:none; background:transparent; color: var(--primary-color); cursor:pointer; font-size:0.85rem; padding:4px; }
+        .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); max-width:min(560px, calc(100vw - 32px)); padding:12px 16px; border-radius:10px; background: var(--primary-text-color); color: var(--primary-background-color); box-shadow:0 4px 16px rgba(0,0,0,0.25); font-size:0.9rem; z-index:10; }
+        .toast.bad { background: var(--error-color, #db4437); color:#fff; }
+        @media (max-width: 600px) { .schedule-row label { min-width:100%; } .grid { grid-template-columns: 1fr; } }
         .hist-title { font-weight:500; margin-bottom:6px; font-size:0.9rem; }
         .hist-row { display:grid; grid-template-columns: 1.4fr 0.6fr 0.8fr; gap:8px; font-size:0.8rem; color: var(--secondary-text-color); padding:2px 0; }
       </style>
@@ -1010,9 +1040,188 @@ class UnifiMgmtPanel extends HTMLElement {
         }
       </div>
 
-      ${this._renderSchedule()}
-      ${this._renderOrderEditor()}
+      <div class="tabs" role="tablist">
+        <button class="tab ${this._tab === "devices" ? "active" : ""}" role="tab" aria-selected="${this._tab === "devices"}" data-tab="devices">Devices</button>
+        <button class="tab ${this._tab === "config" ? "active" : ""}" role="tab" aria-selected="${this._tab === "config"}" data-tab="config">Configuration</button>
+      </div>
 
+      ${this._renderProgress()}
+
+      ${
+        this._tab === "config"
+          ? `${this._renderSchedule()}${this._renderOrderEditor()}${this._renderHistory()}`
+          : this._renderDevicesTab(devices, { onlineCount, total, offline, restartable, g, s, a, delayDev, delayRole })
+      }
+      ${this._toastMsg ? `<div class="toast ${this._toastMsg.kind === "error" ? "bad" : ""}" role="status">${this._escape(this._toastMsg.text)}</div>` : ""}
+
+
+    `;
+
+    const filterEl = this.shadowRoot.getElementById("filter");
+    if (filterEl) {
+      filterEl.addEventListener("input", (e) => {
+        this._filter = e.target.value;
+        this._render();
+        const again = this.shadowRoot.getElementById("filter");
+        if (again) {
+          again.focus();
+          again.setSelectionRange(this._filter.length, this._filter.length);
+        }
+      });
+    }
+    const sortEl = this.shadowRoot.getElementById("sort");
+    if (sortEl) sortEl.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
+    const offlineEl = this.shadowRoot.getElementById("offline-only");
+    if (offlineEl) offlineEl.addEventListener("click", () => { this._offlineOnly = !this._offlineOnly; this._render(); });
+    const updateEl = this.shadowRoot.getElementById("update-only");
+    if (updateEl) updateEl.addEventListener("click", () => { this._updateOnly = !this._updateOnly; this._render(); });
+    const compactEl = this.shadowRoot.getElementById("compact");
+    if (compactEl) compactEl.addEventListener("click", () => {
+      this._compact = !this._compact;
+      writeStore("unifi_mgmt_compact", this._compact ? "1" : "0");
+      this._render();
+    });
+    this.shadowRoot.querySelectorAll("button.chip[data-site]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const site = btn.getAttribute("data-site") || null;
+        this._siteFilter = site || null;
+        this._render();
+      });
+    });
+    this.shadowRoot.querySelectorAll("button[data-exclude]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-exclude");
+        if (id) this._toggleExclude(id);
+      });
+    });
+    this.shadowRoot.querySelectorAll("input.delay-input").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const id = inp.getAttribute("data-delay-id");
+        if (id) this._setDeviceDelay(id, inp.value);
+      });
+    });
+    this.shadowRoot.querySelectorAll(".order-row[draggable]").forEach((row) => {
+      row.addEventListener("dragstart", () => this._onDragStart(Number(row.getAttribute("data-drag-idx"))));
+      row.addEventListener("dragover", (e) => e.preventDefault());
+      row.addEventListener("drop", () => this._onDrop(Number(row.getAttribute("data-drag-idx"))));
+    });
+    this.shadowRoot.querySelectorAll("button.tab[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => this._setTab(btn.getAttribute("data-tab")));
+    });
+    const hideEl = this.shadowRoot.getElementById("progress-hide");
+    if (hideEl) hideEl.addEventListener("click", () => { this._progressHidden = true; this._render(); });
+    const refreshEl = this.shadowRoot.getElementById("refresh");
+    if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
+    const restartAllEl = this.shadowRoot.getElementById("restart-all");
+    if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
+    const cancelEl = this.shadowRoot.getElementById("cancel-restart");
+    if (cancelEl) cancelEl.addEventListener("click", async () => {
+      try {
+        await this._ws("unifi_mgmt/panel/cancel_restart", {}, 5000);
+        this._toast("Cancel requested: it stops after the current device.");
+      } catch (err) {
+        this._fail(err);
+      }
+    });
+    const orderSave = this.shadowRoot.getElementById("order-save");
+    if (orderSave) orderSave.addEventListener("click", () => this._saveOrder());
+    const orderReset = this.shadowRoot.getElementById("order-reset");
+    if (orderReset) orderReset.addEventListener("click", () => this._resetOrder());
+    this.shadowRoot.querySelectorAll("button.order-move").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-idx"));
+        const delta = Number(btn.getAttribute("data-delta"));
+        this._moveOrder(idx, delta);
+      });
+    });
+    const dryRunEl = this.shadowRoot.getElementById("dry-run");
+    if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
+    const exportEl = this.shadowRoot.getElementById("export-csv");
+    if (exportEl) exportEl.addEventListener("click", () => this._exportCsv());
+    this.shadowRoot.querySelectorAll("button[data-update]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-update");
+        if (id && window.confirm("Install firmware update for this device?")) {
+          this._installUpdate(id);
+        }
+      });
+    });
+    this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
+      btn.addEventListener("click", () => this._restartAll(btn.getAttribute("data-role")));
+    });
+    this.shadowRoot.querySelectorAll("button.restart[data-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-id");
+        if (id) this._restart(id);
+      });
+    });
+
+    const saveBtn = this.shadowRoot.getElementById("sched-save");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", () => {
+        // Read every field before saving: a save redraws the page, and the
+        // redrawn fields would show the old values again.
+        const { schedule, settings } = this._readScheduleForm();
+        this._saveSchedule(schedule);
+        if (Object.keys(settings).length) this._saveSettings(settings);
+      });
+    }
+    const freqEl = this.shadowRoot.getElementById("sched-freq");
+    if (freqEl && this._schedule) {
+      freqEl.addEventListener("change", () => {
+        // Keep what was typed in the other fields through the redraw.
+        const { schedule, settings } = this._readScheduleForm();
+        this._schedule = { ...this._schedule, ...schedule };
+        this._settingsDraft = settings;
+        this._render();
+      });
+    }
+  }
+
+  // The ordered run: while it runs, and once it ended (until hidden).
+  _renderProgress() {
+    const p = this._progress;
+    if (!p) return "";
+    const ended = !p.running && (p.phase === "done" || p.phase === "cancelled");
+    if (!p.running && !ended) return "";
+    if (ended && this._progressHidden) return "";
+    const done = (p.completed || []).length;
+    const failed = (p.failed || []).length;
+    const title = p.running
+      ? this._progressLabel() || "Ordered restart in progress…"
+      : `${p.phase === "cancelled" ? "Cancelled" : "Finished"}: ${done} requested` + (failed ? `, ${failed} failed` : "");
+    const when = p.running
+      ? p.started_at ? `Started ${this._formatWhen(p.started_at)}` : ""
+      : p.finished_at ? `${p.phase === "cancelled" ? "Cancelled" : "Finished"} ${this._formatWhen(p.finished_at)}` : "";
+    const pct = p.total ? Math.min(100, Math.round((100 * (p.index || 0)) / (p.total || 1))) : p.running ? 5 : 100;
+    return `<div class="progress-card ${p.phase === "cancelled" ? "cancelled" : ""}">
+        <div class="progress-head">
+          <div class="progress-title">${this._escape(title)}</div>
+          ${ended ? `<button class="link" id="progress-hide">Hide</button>` : ""}
+        </div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+        ${p.running ? `<div class="progress-actions"><button class="role-btn" id="cancel-restart">Cancel after current</button></div>` : ""}
+        <div class="progress-meta">
+          ${p.total ? `${p.index || 0} / ${p.total}` : ""}${when ? ` · ${this._escape(when)}` : ""}
+          ${done ? ` · done: ${(p.completed || []).map((c) => this._escape(c.name || c)).join(", ")}` : ""}
+          ${failed ? ` · failed: ${(p.failed || []).map((c) => this._escape(c.name || c)).join(", ")}` : ""}
+        </div>
+      </div>`;
+  }
+
+  _renderHistory() {
+    const rows = (this._history || []).slice(0, 8).map(
+      (h) => `<div class="hist-row"><span>${this._escape(this._formatWhen(h.at))}</span><span>${
+        h.role_filter ? this._escape(h.role_filter) : "all"
+      }</span><span>${h.restarted || 0} ok${h.failed ? ` / ${h.failed} fail` : ""}${h.status === "cancelled" ? " · cancelled" : ""}</span></div>`
+    ).join("");
+    return `<div class="schedule-card"><div class="schedule-title">Recent ordered restarts</div>${
+      rows ? `<div class="hist">${rows}</div>` : `<div class="muted">No ordered restarts yet.</div>`
+    }</div>`;
+  }
+
+  _renderDevicesTab(devices, { onlineCount, total, offline, restartable, g, s, a, delayDev, delayRole }) {
+    return `
       <div class="toolbar">
         <input type="search" placeholder="Filter by name, model, IP, role or site…" value="${this._escape(this._filter)}" id="filter" />
         <select id="sort">
@@ -1053,49 +1262,6 @@ class UnifiMgmtPanel extends HTMLElement {
       </div>
 
       
-      ${
-        this._progress && (this._progress.running || this._progress.phase === "done")
-          ? `<div class="progress-card">
-              <div class="progress-title">${this._escape(
-                this._progress.running
-                  ? this._progressLabel() || "Ordered restart in progress…"
-                  : `Finished: ${(this._progress.completed || []).length} requested` +
-                    ((this._progress.failed || []).length
-                      ? `, ${this._progress.failed.length} failed`
-                      : "")
-              )}</div>
-              <div class="progress-bar">
-                <div class="progress-fill" style="width:${
-                  this._progress.total
-                    ? Math.min(
-                        100,
-                        Math.round(
-                          (100 * (this._progress.index || 0)) /
-                            (this._progress.total || 1)
-                        )
-                      )
-                    : this._progress.running
-                    ? 5
-                    : 100
-                }%"></div>
-              </div>
-              <div class="progress-actions" style="margin:8px 0">
-                ${this._progress.running ? `<button class="role-btn" id="cancel-restart">Cancel after current</button>` : ""}
-              </div>
-              <div class="progress-meta">
-                ${this._progress.total ? `${this._progress.index || 0} / ${this._progress.total}` : ""}
-                ${
-                  (this._progress.completed || []).length
-                    ? ` · done: ${(this._progress.completed || [])
-                        .map((c) => this._escape(c.name || c))
-                        .join(", ")}`
-                    : ""
-                }
-              </div>
-            </div>`
-          : ""
-      }
-
       <div class="order-hint">${(this._settings && this._settings.restart_order && this._settings.restart_order.length) ? "Custom restart order active." : "Default sequence: Gateway → Switch → Access Point."} ${delayDev}s between devices, ${delayRole}s when role changes.</div>
 
       ${
@@ -1154,7 +1320,6 @@ class UnifiMgmtPanel extends HTMLElement {
                 ${d.configuration_url ? `<a class="device-link" href="${this._escape(d.configuration_url)}" target="_blank" rel="noopener">UniFi →</a>` : ""}
               </div>
               <div class="card-extra">
-                ${d.clients != null ? `<span class="muted">Clients: ${d.clients}</span>` : ""}
                 <label class="delay-label">Extra delay
                   <input type="number" min="0" max="600" class="delay-input" data-delay-id="${this._escape(d.device_id)}" value="${
                     (this._settings && this._settings.device_delays && this._settings.device_delays[d.device_id]) || 0
@@ -1168,144 +1333,27 @@ class UnifiMgmtPanel extends HTMLElement {
               .join("")}</div>`
       }
     `;
+  }
 
-    const filterEl = this.shadowRoot.getElementById("filter");
-    if (filterEl) {
-      filterEl.addEventListener("input", (e) => {
-        this._filter = e.target.value;
-        this._render();
-        const again = this.shadowRoot.getElementById("filter");
-        if (again) {
-          again.focus();
-          again.setSelectionRange(this._filter.length, this._filter.length);
-        }
-      });
-    }
-    const sortEl = this.shadowRoot.getElementById("sort");
-    if (sortEl) sortEl.addEventListener("change", (e) => { this._sort = e.target.value; this._render(); });
-    const offlineEl = this.shadowRoot.getElementById("offline-only");
-    if (offlineEl) offlineEl.addEventListener("click", () => { this._offlineOnly = !this._offlineOnly; this._render(); });
-    const updateEl = this.shadowRoot.getElementById("update-only");
-    if (updateEl) updateEl.addEventListener("click", () => { this._updateOnly = !this._updateOnly; this._render(); });
-    const compactEl = this.shadowRoot.getElementById("compact");
-    if (compactEl) compactEl.addEventListener("click", () => {
-      this._compact = !this._compact;
-      localStorage.setItem("unifi_mgmt_compact", this._compact ? "1" : "0");
-      this._render();
-    });
-    this.shadowRoot.querySelectorAll("button.chip[data-site]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const site = btn.getAttribute("data-site") || null;
-        this._siteFilter = site || null;
-        this._render();
-      });
-    });
-    this.shadowRoot.querySelectorAll("button[data-exclude]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-exclude");
-        if (id) this._toggleExclude(id);
-      });
-    });
-    this.shadowRoot.querySelectorAll("input.delay-input").forEach((inp) => {
-      inp.addEventListener("change", () => {
-        const id = inp.getAttribute("data-delay-id");
-        if (id) this._setDeviceDelay(id, inp.value);
-      });
-    });
-    this.shadowRoot.querySelectorAll(".order-row[draggable]").forEach((row) => {
-      row.addEventListener("dragstart", () => this._onDragStart(Number(row.getAttribute("data-drag-idx"))));
-      row.addEventListener("dragover", (e) => e.preventDefault());
-      row.addEventListener("drop", () => this._onDrop(Number(row.getAttribute("data-drag-idx"))));
-    });
-    const refreshEl = this.shadowRoot.getElementById("refresh");
-    if (refreshEl) refreshEl.addEventListener("click", () => this._loadDevices(true));
-    const restartAllEl = this.shadowRoot.getElementById("restart-all");
-    if (restartAllEl) restartAllEl.addEventListener("click", () => this._restartAll(null));
-    const cancelEl = this.shadowRoot.getElementById("cancel-restart");
-    if (cancelEl) cancelEl.addEventListener("click", async () => {
-      try {
-        await this._ws("unifi_mgmt/panel/cancel_restart", {}, 5000);
-        this._scheduleMsg = "Cancel requested — will stop after the current device.";
-        this._render();
-      } catch (err) {
-        this._error = err.message || String(err);
-        this._render();
-      }
-    });
-    const orderSave = this.shadowRoot.getElementById("order-save");
-    if (orderSave) orderSave.addEventListener("click", () => this._saveOrder());
-    const orderReset = this.shadowRoot.getElementById("order-reset");
-    if (orderReset) orderReset.addEventListener("click", () => this._resetOrder());
-    this.shadowRoot.querySelectorAll("button.order-move").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.getAttribute("data-idx"));
-        const delta = Number(btn.getAttribute("data-delta"));
-        this._moveOrder(idx, delta);
-      });
-    });
-    const dryRunEl = this.shadowRoot.getElementById("dry-run");
-    if (dryRunEl) dryRunEl.addEventListener("click", () => this._dryRunPlan(null));
-    const exportEl = this.shadowRoot.getElementById("export-csv");
-    if (exportEl) exportEl.addEventListener("click", () => this._exportCsv());
-    this.shadowRoot.querySelectorAll("button[data-update]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-update");
-        if (id && window.confirm("Install firmware update for this device?")) {
-          this._installUpdate(id);
-        }
-      });
-    });
-    this.shadowRoot.querySelectorAll("button.role-btn[data-role]").forEach((btn) => {
-      btn.addEventListener("click", () => this._restartAll(btn.getAttribute("data-role")));
-    });
-    this.shadowRoot.querySelectorAll("button.restart[data-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-id");
-        if (id) this._restart(id);
-      });
-    });
-
-    const saveBtn = this.shadowRoot.getElementById("sched-save");
-    if (saveBtn) {
-      saveBtn.addEventListener("click", () => {
-        const payload = {};
-        const freqEl = this.shadowRoot.getElementById("sched-freq");
-        if (freqEl) payload.frequency = freqEl.value;
-        const wd = this.shadowRoot.getElementById("sched-weekday");
-        if (wd) payload.weekday = Number(wd.value);
-        const dom = this.shadowRoot.getElementById("sched-dom");
-        if (dom) payload.day_of_month = Number(dom.value);
-        const mon = this.shadowRoot.getElementById("sched-month");
-        if (mon) payload.month = Number(mon.value);
-        const hour = this.shadowRoot.getElementById("sched-hour");
-        if (hour) payload.hour = Number(hour.value);
-        const minute = this.shadowRoot.getElementById("sched-minute");
-        if (minute) payload.minute = Number(minute.value);
-        payload.enabled = payload.frequency !== "off";
-        this._saveSchedule(payload);
-        const dd = this.shadowRoot.getElementById("set-delay-dev");
-        const dr = this.shadowRoot.getElementById("set-delay-role");
-        const settings = {};
-        if (dd) settings.delay_between_devices = Number(dd.value);
-        if (dr) settings.delay_between_roles = Number(dr.value);
-        const gw = this.shadowRoot.getElementById("set-gw-notify");
-        if (gw) settings.gateway_offline_notify = gw.value === "true";
-        const sk = this.shadowRoot.getElementById("set-skip-offline");
-        if (sk) settings.skip_offline = sk.value === "true";
-        const rm = this.shadowRoot.getElementById("set-restart-mode");
-        if (rm) settings.restart_mode = rm.value;
-        const hv = this.shadowRoot.getElementById("set-hide-virtual");
-        if (hv) settings.hide_virtual = hv.value === "true";
-        if (Object.keys(settings).length) this._saveSettings(settings);
-      });
-    }
-    const freqEl = this.shadowRoot.getElementById("sched-freq");
-    if (freqEl && this._schedule) {
-      freqEl.addEventListener("change", (e) => {
-        this._schedule = { ...this._schedule, frequency: e.target.value };
-        this._render();
-      });
-    }
+  // The schedule card's fields as the schedule and settings to save.
+  _readScheduleForm() {
+    const el = (id) => this.shadowRoot.getElementById(id);
+    const schedule = {};
+    if (el("sched-freq")) schedule.frequency = el("sched-freq").value;
+    if (el("sched-weekday")) schedule.weekday = Number(el("sched-weekday").value);
+    if (el("sched-dom")) schedule.day_of_month = Number(el("sched-dom").value);
+    if (el("sched-month")) schedule.month = Number(el("sched-month").value);
+    if (el("sched-hour")) schedule.hour = Number(el("sched-hour").value);
+    if (el("sched-minute")) schedule.minute = Number(el("sched-minute").value);
+    schedule.enabled = schedule.frequency !== "off";
+    const settings = {};
+    if (el("set-delay-dev")) settings.delay_between_devices = Number(el("set-delay-dev").value);
+    if (el("set-delay-role")) settings.delay_between_roles = Number(el("set-delay-role").value);
+    if (el("set-gw-notify")) settings.gateway_offline_notify = el("set-gw-notify").value === "true";
+    if (el("set-skip-offline")) settings.skip_offline = el("set-skip-offline").value === "true";
+    if (el("set-restart-mode")) settings.restart_mode = el("set-restart-mode").value;
+    if (el("set-hide-virtual")) settings.hide_virtual = el("set-hide-virtual").value === "true";
+    return { schedule, settings };
   }
 
   _escape(str) {

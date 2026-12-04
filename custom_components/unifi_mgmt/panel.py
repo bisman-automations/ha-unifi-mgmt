@@ -10,33 +10,39 @@ from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
-
-from homeassistant.components import frontend, panel_custom, persistent_notification, websocket_api
+from homeassistant.components import (
+    frontend,
+    panel_custom,
+    persistent_notification,
+    websocket_api,
+)
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .cache import cache_age_seconds, get_cache, set_cache
 from .const import (
     DOMAIN,
+    EVENT_RESTART_FINISHED,
+    EVENT_RESTART_PROGRESS,
     PANEL_COMPONENT,
     PANEL_URL_PATH,
     RESTART_ORDER,
     STATIC_URL,
     UNIFI_DOMAIN,
+    WS_CANCEL_RESTART,
+    WS_EXPORT_DEVICES,
     WS_GET_DEVICES,
     WS_GET_HISTORY,
     WS_GET_SCHEDULE,
     WS_GET_SETTINGS,
     WS_RESTART_ALL,
     WS_RESTART_DEVICE,
+    WS_RESTART_PROGRESS,
     WS_SET_SCHEDULE,
     WS_SET_SETTINGS,
-    WS_RESTART_PROGRESS,
-    WS_EXPORT_DEVICES,
-    WS_CANCEL_RESTART,
-    EVENT_RESTART_PROGRESS,
-    EVENT_RESTART_FINISHED,
 )
 from .history import async_get_history_manager
 from .roles import classify_device, role_label
@@ -86,29 +92,51 @@ def _unifi_config_entry_ids(hass: HomeAssistant) -> set[str]:
     }
 
 
+def _device_entry_ids(device: dr.DeviceEntry) -> set[str]:
+    """The config entries a device belongs to.
+
+    Home Assistant 2026.8 gave every device one ``config_entry_id``; reading
+    ``config_entries`` is deprecated from 2026.10. Objects without it (test
+    stand-ins) fall back to the set.
+    """
+    entry_id = getattr(device, "config_entry_id", None)
+    if entry_id:
+        return {entry_id}
+    return set(getattr(device, "config_entries", ()) or ())
+
+
+def _unifi_devices(hass: HomeAssistant) -> list[dr.DeviceEntry]:
+    """Every device registered by a UniFi Network config entry, once each."""
+    device_reg = dr.async_get(hass)
+    found: dict[str, dr.DeviceEntry] = {}
+    for entry_id in _unifi_config_entry_ids(hass):
+        for device in dr.async_entries_for_config_entry(device_reg, entry_id):
+            found.setdefault(device.id, device)
+    return list(found.values())
+
+
+def _is_unifi_device(hass: HomeAssistant, device: dr.DeviceEntry) -> bool:
+    return bool(_device_entry_ids(device) & _unifi_config_entry_ids(hass))
+
+
 def _is_virtual_device(device: dr.DeviceEntry) -> bool:
     """True for UniFi WLAN / Network Application style non-hardware entries."""
     model = (device.model or "").strip().lower()
     name = (device.name_by_user or device.name or "").strip().lower()
     hay = f"{model} {name}"
-    virtual_tokens = (
-        "unifi wlan",
-        "uniFi wlan",
-        "network application",
-        "unifi network application",
-        "unifi network",
-        "wlan",
-    )
     # Exact-ish virtual models from the UI
     if model in {"unifi wlan", "unifi network", "unifi network application"}:
         return True
     if name in {"unifi network", "unifi network application"}:
         return True
-    if "wlan" in model and "uap" not in model and "u6" not in model and "u7" not in model:
+    if (
+        "wlan" in model
+        and "uap" not in model
+        and "u6" not in model
+        and "u7" not in model
+    ):
         return True
-    if "network application" in hay:
-        return True
-    return False
+    return "network application" in hay
 
 
 def _is_network_device(device: dr.DeviceEntry) -> bool:
@@ -157,7 +185,16 @@ def _find_restart_buttons(
         uid = (entity.unique_id or "").lower()
         name = (entity.original_name or entity.name or "").lower()
         blob = f"{uid} {name}"
-        if any(t in blob for t in ("power_cycle", "power cycle", "powercycle", "poE cycle", "poe cycle")):
+        if any(
+            t in blob
+            for t in (
+                "power_cycle",
+                "power cycle",
+                "powercycle",
+                "poE cycle",
+                "poe cycle",
+            )
+        ):
             hard = entity.entity_id
             continue
         if "restart" in blob:
@@ -179,9 +216,7 @@ def _find_restart_button(
     return buttons.get("soft") or buttons.get("hard") or buttons.get("generic")
 
 
-def _pick_restart_entity(
-    buttons: dict[str, str | None], mode: str
-) -> str | None:
+def _pick_restart_entity(buttons: dict[str, str | None], mode: str) -> str | None:
     """Pick soft/hard/auto restart entity."""
     if mode == "hard":
         return buttons.get("hard") or buttons.get("soft") or buttons.get("generic")
@@ -198,103 +233,6 @@ def _looks_like_ip(value: str) -> bool:
         return all(0 <= int(p) <= 255 for p in parts)
     except ValueError:
         return False
-
-
-
-def _device_site(device: dr.DeviceEntry, hass: HomeAssistant, entity_reg: er.EntityRegistry) -> str | None:
-    """Best-effort site name from device labels or entity attributes."""
-    # Device via labels / name hints are weak; prefer entity attributes
-    for entity in er.async_entries_for_device(entity_reg, device.id):
-        if entity.disabled:
-            continue
-        state = hass.states.get(entity.entity_id)
-        if state is None:
-            continue
-        attrs = state.attributes or {}
-        for key in ("site", "site_id", "site_name"):
-            val = attrs.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-    return None
-
-
-def _device_status(
-    hass: HomeAssistant, device_id: str, entity_reg: er.EntityRegistry
-) -> dict[str, Any]:
-    """Collect useful status fields from entities on this device."""
-    status: dict[str, Any] = {
-        "online": None,
-        "uptime": None,
-        "firmware": None,
-        "ip": None,
-        "clients": None,
-        "update_available": False,
-    }
-    for entity in er.async_entries_for_device(entity_reg, device_id):
-        if entity.disabled:
-            continue
-        state = hass.states.get(entity.entity_id)
-        if state is None:
-            continue
-        uid = (entity.unique_id or "").lower()
-        name = (entity.original_name or entity.name or "").lower()
-        attrs = state.attributes or {}
-
-        if entity.domain == "device_tracker":
-            status["online"] = state.state == "home"
-            # Client/device trackers often carry ip on attributes
-            for key in ("ip", "ip_address", "host"):
-                val = attrs.get(key)
-                if isinstance(val, str) and _looks_like_ip(val):
-                    status["ip"] = val
-                    break
-
-        if entity.domain == "update":
-            # Firmware update entity
-            if state.state == "on":
-                status["update_available"] = True
-            installed = attrs.get("installed_version") or attrs.get("installed_version")
-            latest = attrs.get("latest_version")
-            if installed and not status["firmware"]:
-                status["firmware"] = str(installed)
-            if latest and installed and str(latest) != str(installed):
-                status["update_available"] = True
-
-        if "uptime" in uid or "uptime" in name:
-            status["uptime"] = state.state
-            # Some uptime sensors expose seconds as a number attribute
-            if status["uptime"] in (None, "unknown", "unavailable"):
-                if "uptime" in attrs:
-                    status["uptime"] = attrs.get("uptime")
-
-        if (
-            "firmware" in uid
-            or "version" in uid
-            or "firmware" in name
-            or "version" in name
-        ) and entity.domain in ("sensor", "binary_sensor"):
-            if state.state not in (None, "unknown", "unavailable", "on", "off"):
-                status["firmware"] = state.state
-
-        # IP sensors / attributes
-        if status["ip"] is None:
-            if "ip" in uid or "ip address" in name or name.endswith(" address"):
-                if state.state not in (None, "unknown", "unavailable") and _looks_like_ip(
-                    str(state.state)
-                ):
-                    status["ip"] = str(state.state)
-            for key in ("ip", "ip_address", "host", "lan_ip"):
-                val = attrs.get(key)
-                if isinstance(val, str) and _looks_like_ip(val):
-                    status["ip"] = val
-                    break
-
-        if "clients" in uid or ("client" in name and entity.domain == "sensor"):
-            with contextlib.suppress(TypeError, ValueError):
-                status["clients"] = int(float(state.state))
-
-    return status
-
 
 
 def _apply_last_restarted(
@@ -322,6 +260,17 @@ def _apply_last_restarted(
             d["last_restarted"] = at
 
 
+def _ips_by_mac(hass: HomeAssistant) -> dict[str, str]:
+    """IP address of every tracked device that reports both a MAC and an IP."""
+    found: dict[str, str] = {}
+    for state in hass.states.async_all("device_tracker"):
+        mac = state.attributes.get("mac")
+        ip = state.attributes.get("ip")
+        if isinstance(mac, str) and isinstance(ip, str) and _looks_like_ip(ip):
+            found[dr.format_mac(mac)] = ip
+    return found
+
+
 @callback
 def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Return UniFi Network hardware devices for the dashboard.
@@ -329,10 +278,8 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
     Optimized to skip client/virtual devices early before expensive
     per-entity scans (avoids websocket timeouts on large UniFi installs).
     """
-    device_reg = dr.async_get(hass)
     entity_reg = er.async_get(hass)
-    unifi_entry_ids = _unifi_config_entry_ids(hass)
-    if not unifi_entry_ids:
+    if not _unifi_config_entry_ids(hass):
         return []
 
     hide_virtual = True
@@ -341,19 +288,12 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
         with contextlib.suppress(Exception):
             hide_virtual = bool(settings_obj.hide_virtual)
 
-    # Pre-index entities by device_id once (major speedup)
-    entities_by_device: dict[str, list[er.RegistryEntry]] = {}
-    for entry in entity_reg.entities.values():
-        if entry.device_id and not entry.disabled:
-            entities_by_device.setdefault(entry.device_id, []).append(entry)
-
     devices: list[dict[str, Any]] = []
     seen: set[str] = set()
+    ips_by_mac = _ips_by_mac(hass)
 
-    for device in device_reg.devices.values():
+    for device in _unifi_devices(hass):
         if device.disabled or device.id in seen:
-            continue
-        if not device.config_entries & unifi_entry_ids:
             continue
 
         virtual = _is_virtual_device(device)
@@ -362,7 +302,11 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
 
         # Cheap network/hardware heuristic before entity scans
         is_hw = _is_network_device(device)
-        ents = entities_by_device.get(device.id, [])
+        ents = [
+            entity
+            for entity in er.async_entries_for_device(entity_reg, device.id)
+            if not entity.disabled
+        ]
 
         # Quick restart-button scan without full status
         buttons = {"soft": None, "hard": None, "generic": None}
@@ -390,9 +334,7 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 else:
                     buttons["generic"] = buttons["generic"] or entity.entity_id
 
-        restart_entity = (
-            buttons["soft"] or buttons["generic"] or buttons["hard"]
-        )
+        restart_entity = buttons["soft"] or buttons["generic"] or buttons["hard"]
         if not is_hw and restart_entity is None and not virtual:
             continue
 
@@ -426,9 +368,12 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                 inst = attrs.get("installed_version")
                 if inst and not status["firmware"]:
                     status["firmware"] = str(inst)
-            if "uptime" in uid or "uptime" in name:
-                if state.state not in (None, "unknown", "unavailable"):
-                    status["uptime"] = state.state
+            if ("uptime" in uid or "uptime" in name) and state.state not in (
+                None,
+                "unknown",
+                "unavailable",
+            ):
+                status["uptime"] = state.state
             if (
                 entity.domain in ("sensor", "binary_sensor")
                 and (
@@ -453,16 +398,13 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                     if isinstance(val, str) and _looks_like_ip(val):
                         status["ip"] = val
                         break
-                if status["ip"] is None and (
-                    "ip" in uid or "ip address" in name
+                if (
+                    status["ip"] is None
+                    and ("ip" in uid or "ip address" in name)
+                    and _looks_like_ip(str(state.state))
                 ):
-                    if state.state not in (None, "unknown", "unavailable") and _looks_like_ip(
-                        str(state.state)
-                    ):
-                        status["ip"] = str(state.state)
-            if "clients" in uid or (
-                "client" in name and entity.domain == "sensor"
-            ):
+                    status["ip"] = str(state.state)
+            if "clients" in uid or ("client" in name and entity.domain == "sensor"):
                 with contextlib.suppress(TypeError, ValueError):
                     status["clients"] = int(float(state.state))
             if site is None:
@@ -473,6 +415,14 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
                         break
 
         ip = status.get("ip")
+        if not ip:
+            # The UniFi device tracker can sit on another device entry;
+            # match it by the MAC address the device registered.
+            for kind, value in device.connections:
+                if kind == dr.CONNECTION_NETWORK_MAC:
+                    ip = ips_by_mac.get(dr.format_mac(value))
+                    if ip:
+                        break
         if not ip and device.configuration_url:
             with contextlib.suppress(Exception):
                 from urllib.parse import urlparse
@@ -523,7 +473,6 @@ def _build_device_list(hass: HomeAssistant) -> list[dict[str, Any]]:
     return devices
 
 
-
 async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
     """Press a single restart button entity."""
     await hass.services.async_call(
@@ -532,7 +481,6 @@ async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
         {"entity_id": entity_id},
         blocking=True,
     )
-
 
 
 def _default_role_plan(
@@ -566,12 +514,10 @@ def _build_restart_plan(
     default role order. Role filter always uses role tiers only.
     """
     restartable = [
-        d
-        for d in devices
-        if d.get("can_restart") and d.get("restart_entity_id")
+        d for d in devices if d.get("can_restart") and d.get("restart_entity_id")
     ]
     if role_filter:
-        return [d for d in _default_role_plan(devices, role_filter)]
+        return list(_default_role_plan(devices, role_filter))
 
     if not custom_order:
         return _default_role_plan(devices, None)
@@ -628,6 +574,7 @@ async def async_ordered_restart(
 
     total = len(plan)
     results: list[dict[str, Any]] = []
+    started_at = dt_util.utcnow().isoformat()
 
     def _set_progress(**kwargs: Any) -> None:
         progress = {
@@ -641,6 +588,7 @@ async def async_ordered_restart(
             "phase": "starting",
             "completed": [],
             "failed": [],
+            "started_at": started_at,
             **kwargs,
         }
         hass.data.setdefault(DOMAIN, {})["restart_progress"] = progress
@@ -784,9 +732,7 @@ async def async_ordered_restart(
                     current_role=role,
                     wait_seconds=wait,
                     completed=[
-                        r
-                        for r in results
-                        if r["status"] == "restart_requested"
+                        r for r in results if r["status"] == "restart_requested"
                     ],
                     failed=[r for r in results if r["status"] == "failed"],
                 )
@@ -800,8 +746,12 @@ async def async_ordered_restart(
 
     restarted = len([r for r in results if r["status"] == "restart_requested"])
     failed = len([r for r in results if r["status"] == "failed"])
+    cancelled = bool(hass.data.get(DOMAIN, {}).get("cancel_restart"))
+    finished_at = dt_util.utcnow().isoformat()
     summary = {
-        "status": "completed",
+        "status": "cancelled" if cancelled else "completed",
+        "started_at": started_at,
+        "finished_at": finished_at,
         "role_filter": role_filter,
         "restarted": restarted,
         "failed": failed,
@@ -818,8 +768,11 @@ async def async_ordered_restart(
         "running": False,
         "role_filter": role_filter,
         "total": total,
-        "index": total,
-        "phase": ("cancelled" if hass.data.get(DOMAIN, {}).get("cancel_restart") else "done"),
+        # A cancelled run stops part way: show how far it got.
+        "index": step,
+        "phase": "cancelled" if cancelled else "done",
+        "started_at": started_at,
+        "finished_at": finished_at,
         "current_name": None,
         "current_role": None,
         "completed": [r for r in results if r["status"] == "restart_requested"],
@@ -831,7 +784,11 @@ async def async_ordered_restart(
     hass.bus.async_fire(EVENT_RESTART_FINISHED, summary)
 
     if notify:
-        msg = f"Ordered restart finished: {restarted} requested"
+        msg = (
+            f"Ordered restart cancelled after {step} of {total}: {restarted} requested"
+            if cancelled
+            else f"Ordered restart finished: {restarted} requested"
+        )
         if failed:
             msg += f", {failed} failed"
         if role_filter:
@@ -895,13 +852,8 @@ async def websocket_get_devices(
         pass
 
     record = set_cache(hass, devices)
-    device_reg = dr.async_get(hass)
     unifi_ids = _unifi_config_entry_ids(hass)
-    linked = sum(
-        1
-        for d in device_reg.devices.values()
-        if d.config_entries & unifi_ids and not d.disabled
-    )
+    linked = sum(1 for d in _unifi_devices(hass) if not d.disabled)
     connection.send_result(
         msg["id"],
         {
@@ -918,7 +870,6 @@ async def websocket_get_devices(
             },
         },
     )
-
 
 
 @websocket_api.websocket_command(
@@ -944,8 +895,7 @@ async def websocket_restart_device(
         connection.send_error(msg["id"], "not_found", "Device not found")
         return
 
-    unifi_entry_ids = _unifi_config_entry_ids(hass)
-    if not device.config_entries & unifi_entry_ids:
+    if not _is_unifi_device(hass, device):
         connection.send_error(
             msg["id"], "not_unifi", "Device does not belong to the UniFi integration"
         )
@@ -1056,7 +1006,9 @@ async def websocket_get_schedule(
         vol.Optional("enabled"): bool,
         vol.Optional("frequency"): vol.In(["off", "weekly", "monthly", "yearly"]),
         vol.Optional("weekday"): vol.All(vol.Coerce(int), vol.Range(min=0, max=6)),
-        vol.Optional("day_of_month"): vol.All(vol.Coerce(int), vol.Range(min=1, max=28)),
+        vol.Optional("day_of_month"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=28)
+        ),
         vol.Optional("month"): vol.All(vol.Coerce(int), vol.Range(min=1, max=12)),
         vol.Optional("hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
         vol.Optional("minute"): vol.All(vol.Coerce(int), vol.Range(min=0, max=59)),
@@ -1086,7 +1038,6 @@ async def websocket_set_schedule(
     }
     data = await mgr.async_update(updates)
     connection.send_result(msg["id"], {"schedule": data})
-
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_GET_HISTORY})
@@ -1249,7 +1200,6 @@ async def websocket_dry_run(
     )
 
 
-
 @websocket_api.websocket_command({vol.Required("type"): WS_RESTART_PROGRESS})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -1266,7 +1216,6 @@ async def websocket_restart_progress(
         "index": 0,
     }
     connection.send_result(msg["id"], {"progress": progress})
-
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_CANCEL_RESTART})
@@ -1345,7 +1294,6 @@ async def websocket_export_devices(
             ]
         )
     connection.send_result(msg["id"], {"csv": buf.getvalue(), "count": len(devices)})
-
 
 
 @websocket_api.websocket_command(

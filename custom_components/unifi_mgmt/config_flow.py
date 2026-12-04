@@ -37,8 +37,6 @@ class UnifiMgmtConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(step_id="user")
 
-    async def async_step_import(
-        self, user_input: dict[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_import(self, user_input: dict[str, Any]) -> ConfigFlowResult:
         """Handle import from YAML (not used)."""
         return await self.async_step_user(user_input)

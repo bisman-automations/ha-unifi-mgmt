@@ -1,95 +1,123 @@
-# UniFi Mgmt
-
 <p align="center">
   <img src="images/logo-wide.png" alt="UniFi Mgmt" width="480">
 </p>
 
-<p align="center">
-  <img src="images/icon.png" alt="UniFi Mgmt icon" width="96">
-</p>
+# UniFi Mgmt
 
-
-[![GitHub release](https://img.shields.io/github/release/bisman-automations/ha-unifi-mgmt.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/releases)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-blue.svg)](https://www.home-assistant.io/)
+[![GitHub Release](https://img.shields.io/github/v/release/bisman-automations/ha-unifi-mgmt)](https://github.com/bisman-automations/ha-unifi-mgmt/releases)
 [![Test](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/test.yml/badge.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/test.yml)
 [![Validate](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/validate.yml/badge.svg)](https://github.com/bisman-automations/ha-unifi-mgmt/actions/workflows/validate.yml)
-[![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9+-blue.svg)](https://www.home-assistant.io/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/github/license/bisman-automations/ha-unifi-mgmt)](LICENSE)
 
-> Sidebar dashboard for UniFi Network devices in Home Assistant.
-> See every access point, switch and gateway from the official UniFi
-> integration, and restart them with one click.
+A sidebar dashboard for your UniFi Network gateways, switches and access
+points in Home Assistant: see them all at a glance, restart one, or restart
+them all in a safe order on a schedule.
 
-[![Open your Home Assistant instance and show the Marketplace repository.](https://my.home-assistant.io/badges/homeassistant_repository.svg)](https://my.home-assistant.io/redirect/homeassistant_repository/?owner=bisman-automations&repository=ha-unifi-mgmt&category=integration)
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=bisman-automations&repository=ha-unifi-mgmt&category=integration)
-[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unifi_mgmt)
-
-UniFi Mgmt is a lightweight management layer on top of the built-in
+UniFi Mgmt sits on top of the built-in
 [UniFi Network](https://www.home-assistant.io/integrations/unifi/)
-integration. It does **not** open a second connection to your console.
-It only reads the devices already registered by the UniFi integration
-and presses the existing **Restart UniFi device** button entities when
-you ask it to.
+integration. It doesn't open a second connection to your console: it reads
+the devices that integration already added and presses their **Restart**
+buttons when you ask it to.
 
-**Scope:** UniFi **Network** hardware only (gateways, switches, APs). UniFi Protect / Access devices are out of scope for this integration.
+It covers UniFi **Network** hardware only. UniFi Protect cameras and UniFi
+Access door hardware aren't part of it.
 
-## Features
-
-* **Sidebar panel** — admin-only **UniFi Mgmt** entry in the sidebar.
-* **UniFi-only devices** — only devices from a UniFi Network config entry.
-* **Status** — online/offline, model, firmware, IP, uptime, clients, site.
-* **Manual restart** — per-device and ordered **Restart all**.
-* **Role restarts** — gateways / switches / access points only.
-* **Schedule** — weekly, monthly, or yearly ordered restart.
-* **Configurable delays** — between devices and between tiers.
-* **History** — last ordered runs on the schedule card.
-* **Dry-run** — preview the ordered plan without restarting.
-* **Cache** — instant list with server verification on every open.
-* **Gateway offline alert** — optional persistent notification.
-* **Services** — `unifi_mgmt.restart_device`, `unifi_mgmt.restart_all`.
-* **Diagnostics** — downloadable summary for support.
-* **Export CSV** — inventory download from the panel.
-* **Firmware update** — install when core UniFi exposes an update entity.
-* **Cancel ordered restart** — stop after the current device.
+![The Devices tab](images/panel-devices.png)
 
 ## Requirements
 
-* Home Assistant **2026.9** or newer
-* Official **UniFi Network** integration set up
-* UniFi local account with administrator privileges (for restart buttons)
+- Home Assistant 2026.9 or newer.
+- The UniFi Network integration, set up with a UniFi account that has
+  administrator rights (without them UniFi adds no Restart buttons).
 
 ## Installation
 
 ### Marketplace (Home Assistant 2026.11 and newer, recommended)
 
-1. Open the Marketplace and search for **UniFi Mgmt**, or use the button above.
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=bisman-automations&repository=ha-unifi-mgmt&category=integration)
+
+1. Open the Marketplace and search for **UniFi Mgmt**, or select the button above to open this repository in the Marketplace.
 2. Download **UniFi Mgmt** and restart Home Assistant.
+
+New versions show up under **Settings > Updates**.
 
 ### HACS (Home Assistant 2026.10 and older)
 
-1. Open HACS → Integrations → ⋮ → **Custom repositories**.
-2. Add `https://github.com/bisman-automations/ha-unifi-mgmt` as an **Integration**.
-3. Search for **UniFi Mgmt**, download it, and restart Home Assistant.
+[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=bisman-automations&repository=ha-unifi-mgmt&category=integration)
+
+1. Open HACS and search for **UniFi Mgmt**, or select the button above to open this repository in HACS.
+2. Download **UniFi Mgmt** and restart Home Assistant.
+
+### Custom repository
+
+If **UniFi Mgmt** does not appear in search:
+
+1. In HACS open the menu, choose **Custom repositories**, and add `https://github.com/bisman-automations/ha-unifi-mgmt` as an **Integration**.
+2. Download **UniFi Mgmt** and restart Home Assistant.
 
 ### Manual
 
-1. Download the latest release asset from
-   [Releases](https://github.com/bisman-automations/ha-unifi-mgmt/releases/latest).
-2. Unzip into `config/custom_components/unifi_mgmt/`.
-3. Restart Home Assistant.
+1. Download `unifi_mgmt.zip` from the [latest release](https://github.com/bisman-automations/ha-unifi-mgmt/releases/latest).
+2. Unzip it into `config/custom_components/unifi_mgmt/` and restart Home Assistant.
 
 ## Setup
 
-1. Go to **Settings → Devices & services → Add integration**.
-2. Search for **UniFi Mgmt** and add it (or use the setup button above).
-3. The **UniFi Mgmt** sidebar item appears for administrators.
+[![Open your Home Assistant instance and start setting up UniFi Mgmt.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=unifi_mgmt)
 
-## Services
+Select the button above, or go to **Settings > Devices & services > Add
+integration** and search for **UniFi Mgmt**. There's nothing to fill in.
+**UniFi Mgmt** then shows in the sidebar for administrators.
 
-| Service | Description |
-|---------|-------------|
-| `unifi_mgmt.restart_device` | Restart one UniFi network device by Home Assistant `device_id`. |
-| `unifi_mgmt.restart_all` | Ordered restart (gateway → switch → AP). Optional `role` and `notify`. |
+## The UniFi Mgmt page
+
+The page has two tabs. An ordered restart that's running shows at the top of
+both, with how far it has got, a **Cancel after current** button, and when it
+started; once it ends, it says when it finished or was cancelled.
+
+### Devices
+
+Every UniFi gateway, switch and access point, with its status, model, IP
+address, firmware, uptime and number of clients.
+
+- **Restart** restarts one device. **Excl.** keeps a device out of
+  **Restart all** and the schedule while still showing it.
+- **Restart all** restarts everything in order: gateways first, then
+  switches, then access points. **Gateways**, **Switches** and **Access
+  points** restart just that kind. **Dry-run** shows what would be restarted
+  without restarting anything.
+- **Extra delay** waits longer after that device in an ordered restart.
+- **Install update** appears when UniFi has new firmware for a device.
+- Filter by name, model, IP, kind or site; show only offline devices or
+  devices with an update; **Compact** fits more on the screen; **Export CSV**
+  downloads the list.
+
+![An ordered restart in progress](images/panel-progress.png)
+
+### Configuration
+
+![The Configuration tab](images/panel-config.png)
+
+- **Ordered restart schedule:** weekly, monthly or yearly at a set time,
+  the delays between devices and between kinds, whether to skip devices that
+  are offline, soft or hard restarts (hard power-cycles where UniFi offers
+  it), the gateway offline alert, and hiding UniFi's non-hardware entries.
+- **Restart order:** drag a device, or use the arrows, to change the order
+  of **Restart all** and the schedule; **Reset to role default** goes back
+  to gateways, switches, access points.
+- **Recent ordered restarts:** the last runs, including cancelled ones.
+
+Messages (saved, restart sent, something failed) show for a few seconds at
+the bottom of the page.
+
+## Actions
+
+| Action | What it does |
+| --- | --- |
+| `unifi_mgmt.restart_device` | Restarts one UniFi network device. |
+| `unifi_mgmt.restart_all` | Ordered restart (gateways, switches, access points). Optional `role` and `notify`. |
+| `unifi_mgmt.cancel_restart` | Stops an ordered restart after the device it's on. |
 
 ```yaml
 action: unifi_mgmt.restart_all
@@ -98,52 +126,62 @@ data:
   notify: true
 ```
 
-## Diagnostics
+## Events
 
-**Settings → Devices & services → UniFi Mgmt → ⋮ → Download diagnostics**.
-
-## How restart works
-
-The panel and services only call `button.press` on the core UniFi
-**Restart UniFi device** entities. Ordered runs wait between devices and
-between role tiers so the network can settle.
-
-## License
-
-MIT
-
-
-## Automation events
-
-| Event | When | Useful data |
-|-------|------|-------------|
-| `unifi_mgmt_restart_progress` | Each step of an ordered run | `running`, `phase`, `index`, `total`, `current_name`, `current_role`, `completed`, `failed` |
-| `unifi_mgmt_restart_finished` | Ordered run completes | `restarted`, `failed`, `role_filter`, `results` |
-
-Example — notify when finished:
+| Event | When | Data |
+| --- | --- | --- |
+| `unifi_mgmt_restart_progress` | Each step of an ordered restart | `running`, `phase`, `index`, `total`, `current_name`, `current_role`, `completed`, `failed`, `started_at`, and `finished_at` once it ends |
+| `unifi_mgmt_restart_finished` | An ordered restart ended | `status` (`completed` or `cancelled`), `restarted`, `failed`, `role_filter`, `results`, `started_at`, `finished_at` |
 
 ```yaml
 automation:
   - alias: UniFi ordered restart finished
-    trigger:
-      - platform: event
+    triggers:
+      - trigger: event
         event_type: unifi_mgmt_restart_finished
-    action:
-      - service: notify.persistent_notification
+    actions:
+      - action: notify.persistent_notification
         data:
-          title: UniFi restart finished
+          title: UniFi restart {{ trigger.event.data.status }}
           message: >
-            {{ trigger.event.data.restarted }} requested,
+            {{ trigger.event.data.restarted }} restarted,
             {{ trigger.event.data.failed }} failed
 ```
 
-Example — call ordered restart from a script:
+## Troubleshooting
 
-```yaml
-script:
-  unifi_weekly_restart:
-    sequence:
-      - service: unifi_mgmt.restart_all
-        data:
-          notify: true
+- **No devices:** the UniFi Network integration must be set up, and its
+  devices enabled. A device without a **Restart** button shows "No restart":
+  give the UniFi account administrator rights.
+- **IP shows "—":** UniFi Mgmt reads the IP from the UniFi device tracker of
+  that device (also when it's on a separate device entry, matched by MAC
+  address). If it still shows "—", download diagnostics: each device lists
+  which of its entities offer an IP (`ip_in`) without showing the address,
+  which tells us where to read it from.
+- **Diagnostics:** on the integration's page, open the menu and choose
+  **Download diagnostics**. Attach the file to an issue (check it first for
+  anything you'd rather not share).
+- **Debug logs:** on the integration's page choose **Enable debug logging**,
+  reproduce the problem, then **Disable debug logging** to download the log.
+- Report problems at [Issues](https://github.com/bisman-automations/ha-unifi-mgmt/issues).
+
+## Development
+
 ```
+python3.14 -m venv .venv && . .venv/bin/activate
+pip install -r requirements_test.txt
+ruff check . && ruff format --check .
+pytest
+```
+
+`python scripts/panel-preview/shoot.py` opens the page with a made-up
+network (`scripts/panel-preview/index.html`) and retakes the screenshots in
+`images/`. CI also tests the oldest supported Home Assistant
+(`requirements_test_min.txt`) and runs hassfest and the HACS checks.
+Releases are drafted automatically from `CHANGELOG.md` on every push to
+`main` and published by hand. See [CLAUDE.md](CLAUDE.md) and
+[CONTRIBUTING](https://github.com/bisman-automations/.github/blob/main/CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

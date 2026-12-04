@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UniFi Mgmt preview</title>
+<style>
+  :root { --primary-color:#03a9f4; --primary-text-color:#212121; --secondary-text-color:#727272; --text-primary-color:#fff; --primary-background-color:#fafafa; --card-background-color:#fff; --divider-color:rgba(0,0,0,.12); --error-color:#db4437; }
+  :root.dark { --primary-text-color:#e1e1e1; --secondary-text-color:#9b9b9b; --primary-background-color:#111; --card-background-color:#1c1c1c; --divider-color:rgba(255,255,255,.12); }
+  body { margin:0; background: var(--primary-background-color); font-family: Roboto, sans-serif; }
+</style>
+</head>
+<body>
+<!--
+  Fakes Home Assistant with a sample UniFi network so the panel can be looked
+  at and screenshotted without a controller: ?tab=devices|config, &theme=dark,
+  &run=1 (an ordered restart in progress). Its answers must keep the shape of
+  the real websocket commands in panel.py. Made-up names and documentation
+  IP addresses (192.0.2.x) only.
+-->
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get("theme") === "dark") document.documentElement.classList.add("dark");
+  try { localStorage.clear(); if (q.get("tab")) localStorage.setItem("unifi_mgmt_tab", q.get("tab")); } catch (_) {}
+  const dev = (id, name, model, role, online, extra = {}) => ({
+    device_id: id, name, model, manufacturer: "Ubiquiti Networks", sw_version: "7.1.68",
+    role, role_label: { gateway: "Gateway", switch: "Switch", ap: "Access Point" }[role],
+    online, uptime: online ? "2026-11-20T03:00:00+00:00" : null, ip: null, clients: null,
+    can_restart: true, can_hard_restart: false, restart_entity_id: `button.${id}_restart`,
+    update_available: false, update_entity_id: null, site: "Default", virtual: false,
+    configuration_url: null, identifiers: [], ...extra,
+  });
+  const devices = [
+    dev("gw", "Home Gateway", "UDM-SE", "gateway", true, { ip: "192.0.2.1", clients: 42 }),
+    dev("sw1", "Office Switch", "USW-Flex-Mini", "switch", true, { ip: "192.0.2.2" }),
+    dev("sw2", "Garage PoE Switch", "USW-Lite-8-PoE", "switch", true, { ip: "192.0.2.3", can_hard_restart: true }),
+    dev("ap1", "Hallway Access Point", "U6-Lite", "ap", true, { ip: "192.0.2.10", clients: 11 }),
+    dev("ap2", "Bedroom Access Point", "U6-LR", "ap", true, { ip: "192.0.2.11", clients: 7, update_available: true, update_entity_id: "update.bedroom_ap" }),
+    dev("ap3", "Patio Access Point", "U6-Mesh", "ap", false, { ip: "192.0.2.12" }),
+  ];
+  let settings = { delay_between_devices: 5, delay_between_roles: 30, gateway_offline_notify: true, restart_order: [], excluded_device_ids: [], skip_offline: true, device_delays: {}, restart_mode: "auto", hide_virtual: true };
+  let schedule = { enabled: true, frequency: "weekly", weekday: 6, day_of_month: 1, month: 1, hour: 3, minute: 30, last_run: "2026-11-29T03:30:00-06:00", next_run: "2026-12-06T03:30:00-06:00" };
+  const history = [
+    { at: "2026-11-29T03:31:20-06:00", role_filter: null, restarted: 5, failed: 0, status: "completed" },
+    { at: "2026-11-22T03:31:05-06:00", role_filter: "ap", restarted: 2, failed: 0, status: "cancelled" },
+  ];
+  const progress = q.get("run") ? {
+    running: true, phase: "restarting", index: 3, total: 5, current_name: "Garage PoE Switch", current_role: "switch",
+    current_device_id: "sw2", started_at: new Date(Date.now() - 50000).toISOString(),
+    completed: [{ name: "Home Gateway" }, { name: "Office Switch" }], failed: [],
+  } : null;
+  const answers = {
+    "unifi_mgmt/panel/devices": () => ({ devices, cached: false, stale: false, cache_age: 0, fingerprint: "x", debug: null }),
+    "unifi_mgmt/panel/schedule": () => ({ schedule }),
+    "unifi_mgmt/panel/settings": () => ({ settings }),
+    "unifi_mgmt/panel/history": () => ({ history }),
+    "unifi_mgmt/panel/restart_progress": () => ({ progress }),
+    "unifi_mgmt/panel/settings/set": (m) => { const { type, ...rest } = m; settings = { ...settings, ...rest }; return { settings }; },
+    "unifi_mgmt/panel/schedule/set": (m) => { const { type, ...rest } = m; schedule = { ...schedule, ...rest }; return { schedule }; },
+    "unifi_mgmt/panel/restart": () => ({}),
+    "unifi_mgmt/panel/cancel_restart": () => ({ cancelled: true }),
+  };
+  window.hass = {
+    connection: {
+      sendMessagePromise: async (m) => {
+        const f = answers[m.type];
+        if (!f) throw new Error(`Not in the preview: ${m.type}`);
+        return f(m);
+      },
+      subscribeEvents: async () => () => {},
+    },
+  };
+</script>
+<script src="../../custom_components/unifi_mgmt/frontend/unifi-mgmt-panel.js"></script>
+<unifi-mgmt-panel id="panel"></unifi-mgmt-panel>
+<script>document.getElementById("panel").hass = window.hass;</script>
+</body>
+</html>

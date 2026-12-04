@@ -66,16 +66,12 @@ class SettingsManager:
     @property
     def delay_between_devices(self) -> int:
         return int(
-            self._data.get(
-                "delay_between_devices", DEFAULT_DELAY_BETWEEN_DEVICES
-            )
+            self._data.get("delay_between_devices", DEFAULT_DELAY_BETWEEN_DEVICES)
         )
 
     @property
     def delay_between_roles(self) -> int:
-        return int(
-            self._data.get("delay_between_roles", DEFAULT_DELAY_BETWEEN_ROLES)
-        )
+        return int(self._data.get("delay_between_roles", DEFAULT_DELAY_BETWEEN_ROLES))
 
     @property
     def gateway_offline_notify(self) -> bool:

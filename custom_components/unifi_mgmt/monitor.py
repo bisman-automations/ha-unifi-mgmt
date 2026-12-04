@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, ROLE_GATEWAY, UNIFI_DOMAIN
+from .const import DOMAIN, ROLE_GATEWAY
+from .panel import _is_unifi_device
 from .roles import classify_device
 from .settings import async_get_settings_manager
 
@@ -21,6 +22,21 @@ async def async_setup_gateway_monitor(hass: HomeAssistant) -> None:
     """Subscribe to state changes for UniFi gateway trackers."""
     if hass.data.get(DOMAIN, {}).get("gateway_monitor"):
         return
+
+    @callback
+    def _went_away(event_data) -> bool:
+        """Only a device tracker leaving home is worth looking at."""
+        entity_id = event_data.get("entity_id") or ""
+        if not entity_id.startswith("device_tracker."):
+            return False
+        old = event_data.get("old_state")
+        new = event_data.get("new_state")
+        return (
+            old is not None
+            and new is not None
+            and old.state == "home"
+            and new.state != "home"
+        )
 
     @callback
     def _on_state(event: Event) -> None:
@@ -42,12 +58,7 @@ async def async_setup_gateway_monitor(hass: HomeAssistant) -> None:
         device = device_reg.async_get(entry.device_id)
         if device is None:
             return
-        unifi_ids = {
-            e.entry_id
-            for e in hass.config_entries.async_entries()
-            if e.domain == UNIFI_DOMAIN
-        }
-        if not device.config_entries & unifi_ids:
+        if not _is_unifi_device(hass, device):
             return
         if classify_device(device) != ROLE_GATEWAY:
             return
@@ -67,6 +78,8 @@ async def async_setup_gateway_monitor(hass: HomeAssistant) -> None:
 
         hass.async_create_task(_notify())
 
-    unsub = hass.bus.async_listen(EVENT_STATE_CHANGED, _on_state)
+    unsub = hass.bus.async_listen(
+        EVENT_STATE_CHANGED, _on_state, event_filter=_went_away
+    )
     hass.data.setdefault(DOMAIN, {})["gateway_monitor"] = unsub
     _LOGGER.debug("Gateway offline monitor registered")

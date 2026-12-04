@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from custom_components.unifi_mgmt.roles import classify_device, role_label
 from custom_components.unifi_mgmt.const import ROLE_AP, ROLE_GATEWAY, ROLE_SWITCH
-from custom_components.unifi_mgmt.panel import _is_virtual_device, _build_restart_plan
+from custom_components.unifi_mgmt.panel import _build_restart_plan, _is_virtual_device
+from custom_components.unifi_mgmt.roles import classify_device, role_label
 
 
 def _dev(**kwargs):

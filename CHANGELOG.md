@@ -5,10 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.0.10] - 2026-12-03
+## [1.0.0] - 2026-12-04
+
+The first stable release. The actions, events and the page's two tabs are now
+kept stable: anything renamed or removed later comes with a major version.
 
 ### Added
 
+- **Devices and Configuration tabs.** The page opens on your devices again: the
+  restart schedule, the restart order and the recent ordered restarts moved to
+  **Configuration**. The page remembers the tab you were on.
+- **Messages at the bottom of the page** for everything you do (saved, restart
+  sent, exported, something failed) instead of red text that replaced the device
+  list.
+- **When an ordered restart started, finished or was cancelled** shows on its
+  progress card, which stays on both tabs until you hide it.
+- **IP addresses** are found from the UniFi device tracker even when it sits on
+  a separate device entry (matched by MAC address).
+- **Diagnostics show where an IP could come from:** each device lists its
+  entities' attribute names and which of them hold an IP, without the address.
+- Screenshots in the README, and the actions' names and descriptions in the
+  action editor.
 - Dry-run shows RESTART / SKIP offline / EXCLUDED / NO BUTTON per device.
 - **Export CSV** button on the panel.
 - **Install update** on cards when an update entity is available.
@@ -19,7 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Device list build performance (0.0.9) remains in effect for large UniFi sites.
+- **A cancelled ordered restart** is now reported as cancelled (progress, history,
+  notification and the `unifi_mgmt_restart_finished` event's `status`), shows how
+  far it got, and no longer disappears from the page.
+- **Settings on the schedule card are saved.** Changing a delay, Skip offline
+  devices, Restart mode, Hide virtual devices or the gateway offline alert and
+  selecting **Save schedule & delays** kept the old values; they're saved now, and
+  changing the frequency no longer clears what you typed in the other fields.
+- **Saving the restart order** no longer says "saved" when the save failed, and
+  no longer resets the site filter, Updates filter and Compact view.
+- The page works in private windows and browsers that block storage.
+- Fewer state changes reach the gateway offline alert: only a device tracker
+  leaving home is looked at.
+- Ready for Home Assistant 2026.10 and newer: UniFi devices are read without
+  the device registry calls that version deprecates.
+- Tests and the repository checks pass again on CI.
 
 ## [0.0.9] - 2026-12-03
 
@@ -130,10 +161,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Relative uptime formatting for ISO timestamps in the panel.
 - Role filter on ordered restart (gateway / switch / ap / other).
 
-### Changed
-
-- Versioning continues from **0.0.2** (pre-1.0 development).
-
 ## [0.0.2] - 2026-12-03
 
 ### Added
@@ -154,7 +181,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
-[0.0.10]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v0.0.10
+[1.0.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.6...v0.0.7

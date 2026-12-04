@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
@@ -27,8 +26,8 @@ from .history import async_get_history_manager
 from .monitor import async_setup_gateway_monitor
 from .panel import (
     _find_restart_button,
+    _is_unifi_device,
     _press_restart,
-    _unifi_config_entry_ids,
     async_ordered_restart,
     async_register_panel,
     async_setup_panel_api,
@@ -72,14 +71,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         device = device_reg.async_get(device_id)
         if device is None:
             raise ValueError(f"Device not found: {device_id}")
-        unifi_ids = _unifi_config_entry_ids(hass)
-        if not device.config_entries & unifi_ids:
+        if not _is_unifi_device(hass, device):
             raise ValueError("Device does not belong to the UniFi integration")
         entity_id = _find_restart_button(hass, device_id, entity_reg)
         if entity_id is None:
             raise ValueError(
-                "No restart button for this device "
-                "(UniFi admin privileges required)"
+                "No restart button for this device (UniFi admin privileges required)"
             )
         await _press_restart(hass, entity_id)
         _LOGGER.info("Service restart_device: %s → %s", device_id, entity_id)
