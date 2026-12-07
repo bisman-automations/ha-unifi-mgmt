@@ -1,4 +1,4 @@
 # Oldest supported Home Assistant (2026.9)
 pytest-homeassistant-custom-component==0.13.367
-ruff==0.14.0
+ruff==0.17.6
 pytest-cov
