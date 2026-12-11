@@ -533,9 +533,12 @@ def _build_client_list(
                 continue
             seen.add(mac)
             online = state is not None and state.state == "home"
-            device = device_reg.async_get_device(
+            # Several integrations may each have a device with this MAC;
+            # async_get_device is deprecated (2026.10) and goes in 2027.8.
+            matches = device_reg.async_get_devices(
                 connections={(dr.CONNECTION_NETWORK_MAC, mac)}
             )
+            device = matches[0] if matches else None
             ap_mac = attrs.get("ap_mac")
             via = (
                 hardware_by_mac.get(dr.format_mac(ap_mac))
@@ -693,84 +696,6 @@ async def _async_wait_until_back(
             return True
         await asyncio.sleep(ONLINE_POLL_SECONDS)
     return _home()
-
-
-@callback
-def _build_client_list(
-    hass: HomeAssistant, hardware: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Everything the UniFi integration tracks that isn't UniFi hardware.
-
-    Phones, laptops, smart plugs, light switches: each UniFi client device
-    tracker, with where it's connected (the access point, by its MAC) and
-    the Wi-Fi network. A disconnected client only reports its MAC and name.
-    """
-    entity_reg = er.async_get(hass)
-    device_reg = dr.async_get(hass)
-    hardware_by_mac = {d["mac"]: d for d in hardware if d.get("mac")}
-    clients: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for entry_id in _unifi_config_entry_ids(hass):
-        for entity in er.async_entries_for_config_entry(entity_reg, entry_id):
-            if entity.domain != "device_tracker" or entity.disabled:
-                continue
-            state = hass.states.get(entity.entity_id)
-            attrs = state.attributes if state is not None else {}
-            raw_mac = attrs.get("mac") or (entity.unique_id or "").rsplit("-", 1)[-1]
-            if not isinstance(raw_mac, str) or raw_mac.count(":") != 5:
-                continue
-            mac = dr.format_mac(raw_mac)
-            if mac in hardware_by_mac or mac in seen:
-                continue
-            seen.add(mac)
-            online = state is not None and state.state == "home"
-            device = device_reg.async_get_device(
-                connections={(dr.CONNECTION_NETWORK_MAC, mac)}
-            )
-            ap_mac = attrs.get("ap_mac")
-            via = (
-                hardware_by_mac.get(dr.format_mac(ap_mac))
-                if isinstance(ap_mac, str)
-                else None
-            )
-            essid = attrs.get("essid") if online else None
-            ip = attrs.get("ip") if online else None
-            name = (
-                ((device.name_by_user or device.name) if device is not None else None)
-                or (state.name if state is not None else None)
-                or attrs.get("name")
-                or mac
-            )
-            clients.append(
-                {
-                    "entity_id": entity.entity_id,
-                    "device_id": device.id if device is not None else None,
-                    "name": name,
-                    "mac": mac,
-                    "ip": ip if isinstance(ip, str) and _looks_like_ip(ip) else None,
-                    "online": online if state is not None else None,
-                    "wired": (not essid and not ap_mac) if online else None,
-                    "essid": essid,
-                    "connected_to": via["name"] if via else None,
-                    "connected_to_device_id": via["device_id"] if via else None,
-                    "manufacturer": attrs.get("oui")
-                    or (device.manufacturer if device is not None else None),
-                    "vlan": attrs.get("vlan") if online else None,
-                    "guest": bool(attrs.get("is_guest")) if online else None,
-                }
-            )
-    clients.sort(key=lambda c: (0 if c["online"] else 1, c["name"].lower()))
-    return clients
-
-
-async def _press_restart(hass: HomeAssistant, entity_id: str) -> None:
-    """Press a single restart button entity."""
-    await hass.services.async_call(
-        "button",
-        "press",
-        {"entity_id": entity_id},
-        blocking=True,
-    )
 
 
 async def _install_update(hass: HomeAssistant, entity_id: str) -> None:

@@ -372,3 +372,37 @@ async def test_connected_devices(hass: HomeAssistant, net) -> None:
     assert clients["Old Phone"]["wired"] is None
     # Online first.
     assert list(clients)[-1] == "Old Phone"
+
+
+async def test_connected_device_found_without_deprecated_lookup(
+    hass: HomeAssistant, net
+) -> None:
+    """A client's own device (another integration's, by MAC) gives its name,
+    found with async_get_devices: async_get_device is deprecated from Home
+    Assistant 2026.10 and removed in 2027.8 (1.2.1)."""
+    entry, _made = net
+    entity_reg = er.async_get(hass)
+    device_reg = dr.async_get(hass)
+    other = MockConfigEntry(domain="shelly")
+    other.add_to_hass(hass)
+    plug = device_reg.async_get_or_create(
+        config_entry_id=other.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "11:22:33:44:55:09")},
+        name="Porch Plug",
+        manufacturer="Shelly",
+    )
+    ent = entity_reg.async_get_or_create(
+        "device_tracker", "unifi", "default-11:22:33:44:55:09", config_entry=entry
+    )
+    hass.states.async_set(ent.entity_id, "home", {"mac": "11:22:33:44:55:09"})
+
+    hardware = panel._build_device_list(hass)
+    with patch.object(
+        dr.DeviceRegistry,
+        "async_get_device",
+        side_effect=AssertionError("deprecated lookup"),
+    ):
+        [client] = panel._build_client_list(hass, hardware)
+    assert client["device_id"] == plug.id
+    assert client["name"] == "Porch Plug"
+    assert client["manufacturer"] == "Shelly"

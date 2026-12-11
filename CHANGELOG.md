@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-11
+
+### Fixed
+
+- **Ready for Home Assistant 2027.8.** The **Connected** tab looked up each client's own device in a way Home Assistant 2026.10 and newer warn about and 2027.8 removes. It now uses the supported lookup; the tab shows the same names and links.
+
+### Changed
+
+- **Tidier code and tools.** A duplicate copy of two internal functions is gone, and the linter used in development is updated to ruff 0.17.6.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
@@ -259,6 +269,7 @@ kept stable: anything renamed or removed later comes with a major version.
 - Per-device manual restart via core UniFi restart button entities.
 - Search and sort controls.
 
+[1.2.1]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/bisman-automations/ha-unifi-mgmt/compare/v0.0.9...v1.0.0
